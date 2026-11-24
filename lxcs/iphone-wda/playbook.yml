@@ -1,0 +1,163 @@
+- name: Provision the iPhone WebDriverAgent launcher
+  hosts: all
+  become: yes
+  vars:
+    uv_version: "0.13.9"
+    pymobiledevice3_version: "11.63.1"
+    toolkit_dir: /opt/iphone-wda
+  tasks:
+    - name: Install packages
+      apt:
+        name: [usbmuxd, inotify-tools, ca-certificates, curl, python3]
+        state: present
+        update_cache: yes
+        install_recommends: no
+
+    - name: Install uv
+      shell: |
+        set -eu
+        curl -LsSf https://astral.sh/uv/{{ uv_version }}/install.sh \
+          | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+      args:
+        executable: /bin/bash
+        creates: /usr/local/bin/uv
+
+    - name: Install pymobiledevice3 for every user
+      command: >-
+        /usr/local/bin/uv tool install --force --python 3.13
+        pymobiledevice3=={{ pymobiledevice3_version }}
+      environment:
+        UV_TOOL_DIR: /opt/uv/tools
+        UV_TOOL_BIN_DIR: /usr/local/bin
+        UV_PYTHON_INSTALL_DIR: /opt/uv/python
+      args:
+        creates: "/opt/uv/tools/pymobiledevice3/.installed-{{ pymobiledevice3_version }}"
+      register: pmd3
+
+    - name: Mark the installed pymobiledevice3 version
+      copy:
+        content: ""
+        dest: "/opt/uv/tools/pymobiledevice3/.installed-{{ pymobiledevice3_version }}"
+        mode: "0644"
+      when: pmd3.changed
+
+    - name: Create the WDA supervisor user
+      user:
+        name: iphone-wda
+        system: yes
+        home: /var/lib/iphone-wda
+        shell: /usr/sbin/nologin
+
+    - name: Create the toolkit directory (copy the iphone-wda toolkit here; see README)
+      file:
+        path: "{{ toolkit_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Restart usbmuxd when USB device nodes change
+      copy:
+        dest: /usr/local/sbin/usbmuxd-rescan
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # libusb here gets no udev hotplug events (there is no udevd in the container), so
+          # usbmuxd never sees a phone that reconnects. Restart it once /dev/bus/usb settles;
+          # ATTRIB catches the host's udev handing a new node to this container's root.
+          inotifywait -m -r -q -e create,delete,attrib --format x /dev/bus/usb | while read -r _; do
+            while read -r -t 2 _; do :; done
+            systemctl restart usbmuxd
+          done
+
+    - name: Create the usbmuxd drop-in directory
+      file:
+        path: /etc/systemd/system/usbmuxd.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Run usbmuxd as an always-on root service
+      copy:
+        dest: /etc/systemd/system/usbmuxd.service.d/override.conf
+        mode: "0644"
+        content: |
+          # Debian starts usbmuxd from a udev rule as user usbmux and exits with the last
+          # device. There is no udev here, and the host gives Apple USB nodes to root.
+          [Service]
+          ExecStart=
+          ExecStart=/usr/sbin/usbmuxd --foreground
+          Restart=always
+          RestartSec=2
+      notify: restart usbmuxd
+
+    - name: Install units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: usbmuxd-rescan.service
+          content: |
+            [Unit]
+            Description=Restart usbmuxd when USB devices change
+            Wants=usbmuxd.service
+            After=usbmuxd.service
+
+            [Service]
+            ExecStart=/usr/local/sbin/usbmuxd-rescan
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: pmd3-tunneld.service
+          content: |
+            [Unit]
+            Description=pymobiledevice3 tunneld (iOS 17+ tunnels to the iPhone)
+            Wants=network-online.target usbmuxd.service
+            After=network-online.target usbmuxd.service
+
+            [Service]
+            ExecStart=/usr/local/bin/pymobiledevice3 remote tunneld
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: iphone-wda.service
+          content: |
+            [Unit]
+            Description=Keep WebDriverAgent running on the iPhone (iphone.py up)
+            Wants=pmd3-tunneld.service
+            After=pmd3-tunneld.service
+
+            [Service]
+            User=iphone-wda
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            Environment=IPHONE_WDA_HOME=/var/lib/iphone-wda
+            Environment=IPHONE_IP={{ iphone_ip }}
+            WorkingDirectory=/var/lib/iphone-wda
+            ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py up
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+      notify: reload systemd
+
+    - name: Enable and start services
+      systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+        daemon_reload: yes
+      # usbmuxd has no [Install]; the units below pull it in with Wants=.
+      loop: [usbmuxd-rescan, pmd3-tunneld, iphone-wda]
+
+  handlers:
+    - name: reload systemd
+      systemd:
+        daemon_reload: yes
+    - name: restart usbmuxd
+      systemd:
+        name: usbmuxd
+        state: restarted
+        daemon_reload: yes

@@ -29,4 +29,5 @@ config:
   cpa-manager:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMXMWVCbviPoxb+mDrVsjYYYnDzTZxkOskoBuUHiu4HW root@cpa-manager
   codex-api:enabled: "true"
   codex-api:publish: "true"
+  iphone-wda:enabled: "true"
   june:enabled: "true"

@@ -68,6 +68,13 @@ export interface ProxmoxMachineArgs {
     tags?: string[];
     nesting?: boolean;
     privileged?: boolean;
+    /** LXC only: host device nodes to create in the container, such as /dev/net/tun. */
+    devicePassthroughs?: proxmox.types.input.ContainerLegacyDevicePassthrough[];
+    /**
+     * LXC only: DNS servers. Without them a container copies optiplex's
+     * resolv.conf, whose NetBird resolver (100.104.89.84) it cannot reach.
+     */
+    dnsServers?: string[];
 
     // Auth
     sshKeys: string[];
@@ -122,6 +129,7 @@ export class ProxmoxMachine extends pulumi.ComponentResource {
                 networkInterfaces: [{ name: "veth0", bridge: "vmbr0" }],
                 initialization: {
                     hostname: name,
+                    dns: args.dnsServers && { servers: args.dnsServers },
                     ipConfigs: [{ ipv4: { address: `${args.ip}/${prefix}`, gateway } }],
                     userAccount: {
                         password: args.password,
@@ -129,6 +137,7 @@ export class ProxmoxMachine extends pulumi.ComponentResource {
                     },
                 },
                 features: { nesting: args.nesting || false },
+                devicePassthroughs: args.devicePassthroughs,
                 unprivileged: !args.privileged,
                 tags: args.tags || [],
                 startOnBoot: true,
