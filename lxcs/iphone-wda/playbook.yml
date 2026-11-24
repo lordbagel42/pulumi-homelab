@@ -89,6 +89,7 @@
       notify: restart usbmuxd
 
     - name: Install units
+      register: units
       copy:
         dest: "/etc/systemd/system/{{ item.name }}"
         mode: "0644"
@@ -133,7 +134,8 @@
             User=iphone-wda
             Environment=PATH=/usr/local/bin:/usr/bin:/bin
             Environment=IPHONE_WDA_HOME=/var/lib/iphone-wda
-            Environment=IPHONE_IP={{ iphone_ip }}
+            # Serve WDA on this container's port 8100, wherever the phone's IP is.
+            Environment=WDA_LISTEN=8100
             WorkingDirectory=/var/lib/iphone-wda
             ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py up
             Restart=always
@@ -141,7 +143,74 @@
 
             [Install]
             WantedBy=multi-user.target
+        - name: iphone-api.service
+          content: |
+            [Unit]
+            Description=Token-protected iPhone API for agents (iphone.py serve)
+            Wants=iphone-wda.service
+            After=iphone-wda.service
+            # Pulumi writes the token after provisioning (lxcs/iphone-wda/index.ts).
+            ConditionPathExists=/etc/iphone-wda/api.env
+
+            [Service]
+            User=iphone-wda
+            # Root-only (0600); systemd reads it before dropping to iphone-wda.
+            EnvironmentFile=/etc/iphone-wda/api.env
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            Environment=IPHONE_WDA_HOME=/var/lib/iphone-wda
+            Environment=IPHONE_PUBLIC_URL=https://iphone.bagelindustries.com
+            Environment=WDA_URL=http://127.0.0.1:8100
+            WorkingDirectory=/var/lib/iphone-wda
+            # LAN-wide, not loopback: Traefik (LXC 203) proxies iphone.bagelindustries.com here.
+            ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py serve --host 0.0.0.0 --port 8200
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: iphone-wda-resign.service
+          content: |
+            [Unit]
+            Description=Re-sign and reinstall WebDriverAgent (free Apple Account profiles last 7 days)
+            Wants=usbmuxd.service
+            After=usbmuxd.service
+
+            [Service]
+            Type=oneshot
+            Environment=HOME=/root
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            StateDirectory=iphone-wda-resign
+            # Skip while the last successful re-sign is under 6 days (8640 minutes) old.
+            ExecCondition=/bin/sh -c '[ -z "$(find /var/lib/iphone-wda-resign/last-success -mmin -8640 2>/dev/null)" ]'
+            ExecStart=/usr/local/sbin/iphone-wda-resign
+        - name: iphone-wda-resign.timer
+          content: |
+            [Unit]
+            Description=Check every 6 hours whether WebDriverAgent needs re-signing
+
+            [Timer]
+            OnBootSec=10min
+            OnCalendar=*-*-* 00/6:00:00
+            RandomizedDelaySec=10min
+
+            [Install]
+            WantedBy=timers.target
       notify: reload systemd
+
+    - name: Install the re-sign script
+      copy:
+        dest: /usr/local/sbin/iphone-wda-resign
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          plumesign={{ toolkit_dir }}/dist/plumesign
+          if ! "$plumesign" account list 2>&1 </dev/null | grep -q "(selected)"; then
+            echo "plumesign has no Apple Account login; as root run: $plumesign account login -u <email>" >&2
+            exit 1
+          fi
+          {{ toolkit_dir }}/host/install-wda.sh </dev/null
+          touch /var/lib/iphone-wda-resign/last-success
 
     - name: Enable and start services
       systemd:
@@ -150,7 +219,14 @@
         state: started
         daemon_reload: yes
       # usbmuxd has no [Install]; the units below pull it in with Wants=.
-      loop: [usbmuxd-rescan, pmd3-tunneld, iphone-wda]
+      loop: [usbmuxd-rescan, pmd3-tunneld, iphone-wda, iphone-api, iphone-wda-resign.timer]
+
+    - name: Restart the WDA supervisor when its unit changed
+      systemd:
+        name: iphone-wda
+        state: restarted
+        daemon_reload: yes
+      when: units.results | selectattr('item.name', 'equalto', 'iphone-wda.service') | map(attribute='changed') | first
 
   handlers:
     - name: reload systemd

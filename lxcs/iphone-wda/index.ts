@@ -5,11 +5,12 @@ import * as pulumi from "@pulumi/pulumi";
 import * as command from "@pulumi/command";
 import { ProxmoxMachine } from "../../framework/proxmox-machine";
 import { ip, ServiceContext } from "../../framework";
-import { lxcPassword } from "../../infisical";
+import { lxcPassword, managedSecret } from "../../infisical";
 import { ansibleProvision } from "../../utils/ansible";
 
 export const name = "iphone-wda";
 export const provides = ["iphone-wda-setup"];
+export const dependencies = ["consul-setup"];
 
 // Always-on launcher for WebDriverAgent on raygen's iPhone, which is plugged into
 // optiplex by USB. See README.md.
@@ -17,6 +18,7 @@ export function register(ctx: ServiceContext): void {
     const config = new pulumi.Config(name);
     if (!config.getBoolean("enabled")) return;
     if (!ctx.proxmoxPassword) throw new Error("iphone-wda needs proxmoxPassword for the host USB setup");
+    if (!ctx.consulProvider) throw new Error("iphone-wda needs Consul for its Traefik route");
 
     const VMID = 221;
     const address = ip(VMID);
@@ -40,6 +42,9 @@ export function register(ctx: ServiceContext): void {
             tags: ["iphone"],
             sshKeys: [ctx.sshKey],
             password: lxcPassword(name, ctx.infisicalConfig),
+            // The phone API checks its own bearer token, so no Authentik middleware.
+            reverseProxy: { domain: "iphone.bagelindustries.com", port: 8200 },
+            consulProvider: ctx.consulProvider,
         },
         { provider: ctx.provider, protect: true },
     );
@@ -62,8 +67,28 @@ export function register(ctx: ServiceContext): void {
         host: address,
         playbookPath: path.join(__dirname, "playbook.yml"),
         sshPrivateKey: ctx.sshPrivateKey,
-        extraVars: { iphone_ip: config.get("iphoneIp") ?? "192.168.0.29" },
         dependsOn: [hostUsb],
     });
-    ctx.commands.set("iphone-wda-setup", provision);
+
+    // Agents outside the LAN (Executor) read the same token from Infisical.
+    const apiToken = managedSecret("IPHONE_API_TOKEN", { ...ctx.infisicalConfig, secretPath: "/iphone-wda" });
+    const apiEnv = new command.local.Command(
+        "iphone-wda-api-env",
+        {
+            interpreter: ["/bin/bash", "-c"],
+            create: `
+set -euo pipefail
+key=$(mktemp)
+chmod 600 "$key"
+printf '%s\\n' "$_SSH_KEY" > "$key"
+trap 'rm -f "$key"' EXIT
+printf 'IPHONE_API_TOKEN=%s\\n' "$_TOKEN" | ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@${address} \\
+    "install -d -m 0700 /etc/iphone-wda && umask 077 && cat > /etc/iphone-wda/api.env && systemctl restart iphone-api"
+`.trim(),
+            environment: { _SSH_KEY: ctx.sshPrivateKey, _TOKEN: apiToken },
+            logging: "none",
+        },
+        { dependsOn: [provision], additionalSecretOutputs: ["stdout", "stderr"] },
+    );
+    ctx.commands.set("iphone-wda-setup", apiEnv);
 }

@@ -26,8 +26,19 @@ running on it. Agents talk to WDA directly at `http://<iphone-wifi-ip>:8100`.
   libusb never reports a reconnected phone.
 - `pmd3-tunneld` runs `pymobiledevice3 remote tunneld` as root.
 - `iphone-wda` runs `iphone.py up` as user `iphone-wda`, state in
-  `/var/lib/iphone-wda`. `IPHONE_IP` (config `iphone-wda:iphoneIp`, default
-  `192.168.0.29`) is a fallback way to find WDA.
+  `/var/lib/iphone-wda`. It finds WDA through tunneld's tunnel address, and with
+  `WDA_LISTEN=8100` serves it at `http://192.168.0.221:8100` (LAN only, no auth)
+  whatever the phone's Wi-Fi IP is.
+- `iphone-api` runs `iphone.py serve` on port 8200, a bearer-token API over WDA.
+  It listens on the LAN because Traefik (LXC 203) proxies it: a Consul service
+  with Traefik tags routes `https://iphone.bagelindustries.com`, and the existing
+  `*.bagelindustries.com` Cloudflare tunnel carries it, like orca. The token is
+  Infisical `prod` `/iphone-wda/IPHONE_API_TOKEN` (created by `managedSecret`);
+  Pulumi writes it to `/etc/iphone-wda/api.env` (root, 0600).
+- `iphone-wda-resign.timer` checks every 6 hours and 10 minutes after boot, and
+  runs `install-wda.sh` once the last success
+  (`/var/lib/iphone-wda-resign/last-success`) is 6 days old. It fails with a clear
+  message until plumesign has an Apple Account login.
 
 pymobiledevice3 is a uv tool in `/opt/uv/tools`, linked into `/usr/local/bin`.
 
@@ -40,6 +51,9 @@ a Linux x86_64 `plumesign` (Impactor v2.7.3 plus the toolkit's
 
 ## Re-signing every 7 days
 
-With the phone plugged in, as root: `/opt/iphone-wda/host/install-wda.sh`. The
-first run asks for the Apple Account login; plumesign keeps it in
-`/root/.config/PlumeImpactor`.
+Log plumesign in once (it keeps the login in `/root/.config/PlumeImpactor`), then
+start the first re-sign:
+
+    ssh -t root@192.168.0.221 '/opt/iphone-wda/dist/plumesign account login -u <apple-id-email> && systemctl start iphone-wda-resign'
+
+After that the timer re-signs on its own. Check with `journalctl -u iphone-wda-resign`.
