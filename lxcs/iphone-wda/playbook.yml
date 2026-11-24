@@ -266,6 +266,10 @@
             exit 1
           fi
           {{ toolkit_dir }}/host/install-wda.sh </dev/null
+          # ScreenStream (H.264 screen broadcast for the relay); its profile expires with WDA's.
+          if [ -f {{ toolkit_dir }}/dist/ScreenStream.ipa ]; then
+            {{ toolkit_dir }}/host/install-wda.sh {{ toolkit_dir }}/dist/ScreenStream.ipa dev.raygen.ScreenStream </dev/null
+          fi
           touch /var/lib/iphone-wda-resign/last-success
 
     - name: Enable and start services
