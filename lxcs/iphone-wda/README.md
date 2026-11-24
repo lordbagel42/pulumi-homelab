@@ -38,6 +38,12 @@ running on it. Agents talk to WDA directly at `http://<iphone-wifi-ip>:8100`.
   Pulumi writes it to `/etc/iphone-wda/api.env` (root, 0600).
 - The same site shows a live view of the screen at `/`, behind a password:
   Infisical `prod` `/iphone-wda/IPHONE_VIEW_PASSWORD`, also in `api.env`.
+- `iphone-relay` runs `node relay.ts` (screen-relay engine, port 8300 on loopback)
+  as user `iphone-wda`. It transcodes the MJPEG stream to H.264 with ffmpeg while
+  someone watches, and `serve` forwards `/relay` and screen-relay's other paths to
+  it after the same cookie or token checks. Node 24 is the official tarball in
+  `/opt`; after deploying the toolkit, run `pnpm install --frozen-lockfile` in
+  `/opt/iphone-wda/relay`.
 - `iphone-wda-resign.timer` checks every 6 hours and 10 minutes after boot, and
   runs `install-wda.sh` once the last success
   (`/var/lib/iphone-wda-resign/last-success`) is 6 days old. It fails with a clear
@@ -47,8 +53,8 @@ pymobiledevice3 is a uv tool in `/opt/uv/tools`, linked into `/usr/local/bin`.
 
 ## Toolkit
 
-The iphone-wda toolkit is not in this repository. Copy it to `/opt/iphone-wda`
-(`host/iphone.py`, `host/install-wda.sh`, `dist/WebDriverAgentRunner.ipa`), and put
+The toolkit is https://github.com/lordbagel42/remote-iphone. Copy a checkout to
+`/opt/iphone-wda`, with the release's `dist/WebDriverAgentRunner.ipa`, and put
 a Linux x86_64 `plumesign` (Impactor v2.7.3 plus the toolkit's
 `vm/impactor-sign-xctest.patch`) at `/opt/iphone-wda/dist/plumesign`.
 

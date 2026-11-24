@@ -4,11 +4,15 @@
   vars:
     uv_version: "0.13.9"
     pymobiledevice3_version: "11.63.1"
+    # Node 24 for the screen relay (relay/relay.ts needs Node >= 23.6; Debian 13 ships 20).
+    node_version: "24.22.3"
+    node_sha256: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+    pnpm_version: "10.34.9"
     toolkit_dir: /opt/iphone-wda
   tasks:
     - name: Install packages
       apt:
-        name: [usbmuxd, inotify-tools, ca-certificates, curl, python3]
+        name: [usbmuxd, inotify-tools, ca-certificates, curl, python3, xz-utils, ffmpeg]
         state: present
         update_cache: yes
         install_recommends: no
@@ -21,6 +25,33 @@
       args:
         executable: /bin/bash
         creates: /usr/local/bin/uv
+
+    - name: Download Node
+      get_url:
+        url: "https://nodejs.org/dist/v{{ node_version }}/node-v{{ node_version }}-linux-x64.tar.xz"
+        dest: "/opt/node-v{{ node_version }}.tar.xz"
+        checksum: "sha256:{{ node_sha256 }}"
+        mode: "0644"
+
+    - name: Unpack Node
+      unarchive:
+        src: "/opt/node-v{{ node_version }}.tar.xz"
+        dest: /opt
+        remote_src: yes
+        creates: "/opt/node-v{{ node_version }}-linux-x64/bin/node"
+
+    - name: Link Node into /usr/local/bin
+      file:
+        src: "/opt/node-v{{ node_version }}-linux-x64/bin/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        state: link
+        force: yes
+      loop: [node, npm, npx]
+
+    - name: Install pnpm
+      command: /usr/local/bin/npm install -g --prefix /usr/local pnpm@{{ pnpm_version }}
+      args:
+        creates: /usr/local/bin/pnpm
 
     - name: Install pymobiledevice3 for every user
       command: >-
@@ -170,6 +201,29 @@
 
             [Install]
             WantedBy=multi-user.target
+        - name: iphone-relay.service
+          content: |
+            [Unit]
+            Description=screen-relay engine: H.264 view and input for the iPhone (relay/relay.ts)
+            Wants=iphone-api.service
+            After=iphone-api.service
+            ConditionPathExists=/etc/iphone-wda/api.env
+
+            [Service]
+            User=iphone-wda
+            EnvironmentFile=/etc/iphone-wda/api.env
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            Environment=IPHONE_API=http://127.0.0.1:8200
+            Environment=RELAY_MJPEG_URL=http://127.0.0.1:9100
+            Environment=RELAY_PORT=8300
+            # Dependencies: `pnpm install --frozen-lockfile` in this directory after deploying the toolkit.
+            WorkingDirectory={{ toolkit_dir }}/relay
+            ExecStart=/usr/local/bin/node relay.ts
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
         - name: iphone-wda-resign.service
           content: |
             [Unit]
@@ -221,7 +275,7 @@
         state: started
         daemon_reload: yes
       # usbmuxd has no [Install]; the units below pull it in with Wants=.
-      loop: [usbmuxd-rescan, pmd3-tunneld, iphone-wda, iphone-api, iphone-wda-resign.timer]
+      loop: [usbmuxd-rescan, pmd3-tunneld, iphone-wda, iphone-api, iphone-relay, iphone-wda-resign.timer]
 
     - name: Restart the WDA supervisor when its unit changed
       systemd:
