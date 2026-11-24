@@ -38,6 +38,9 @@ running on it. Agents talk to WDA directly at `http://<iphone-wifi-ip>:8100`.
   Pulumi writes it to `/etc/iphone-wda/api.env` (root, 0600).
 - The same site shows a live view of the screen at `/`, behind a password:
   Infisical `prod` `/iphone-wda/IPHONE_VIEW_PASSWORD`, also in `api.env`.
+- `POST /bug` forwards bug reports to an Amp webhook. Its URL is a credential, set by
+  hand in Infisical `prod` `/iphone-wda/IPHONE_BUG_WEBHOOK_URL` (read with `optionalSecret`,
+  so it may be empty) and written to `api.env` with the others.
 - `iphone-relay` runs `node relay.ts` (screen-relay engine, port 8300 on loopback)
   as user `iphone-wda`. It transcodes the MJPEG stream to H.264 with ffmpeg while
   someone watches, and `serve` forwards `/relay` and screen-relay's other paths to

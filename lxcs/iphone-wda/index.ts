@@ -5,7 +5,7 @@ import * as pulumi from "@pulumi/pulumi";
 import * as command from "@pulumi/command";
 import { ProxmoxMachine } from "../../framework/proxmox-machine";
 import { ip, ServiceContext } from "../../framework";
-import { lxcPassword, managedSecret } from "../../infisical";
+import { lxcPassword, managedSecret, optionalSecret } from "../../infisical";
 import { ansibleProvision } from "../../utils/ansible";
 
 export const name = "iphone-wda";
@@ -79,6 +79,8 @@ export function register(ctx: ServiceContext): void {
         secrets,
         `openssl rand -base64 18 | tr '+/' '-_'`,
     );
+    // The Amp webhook that posts POST /bug reports into the thread that maintains the toolkit.
+    const bugWebhookUrl = optionalSecret("IPHONE_BUG_WEBHOOK_URL", secrets);
     const apiEnv = new command.local.Command(
         "iphone-wda-api-env",
         {
@@ -89,10 +91,10 @@ key=$(mktemp)
 chmod 600 "$key"
 printf '%s\\n' "$_SSH_KEY" > "$key"
 trap 'rm -f "$key"' EXIT
-printf 'IPHONE_API_TOKEN=%s\\nIPHONE_VIEW_PASSWORD=%s\\n' "$_TOKEN" "$_VIEW_PASSWORD" | ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@${address} \\
+printf 'IPHONE_API_TOKEN=%s\\nIPHONE_VIEW_PASSWORD=%s\\nIPHONE_BUG_WEBHOOK_URL=%s\\n' "$_TOKEN" "$_VIEW_PASSWORD" "$_BUG_WEBHOOK_URL" | ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@${address} \\
     "install -d -m 0700 /etc/iphone-wda && umask 077 && cat > /etc/iphone-wda/api.env && systemctl restart iphone-api"
 `.trim(),
-            environment: { _SSH_KEY: ctx.sshPrivateKey, _TOKEN: apiToken, _VIEW_PASSWORD: viewPassword },
+            environment: { _SSH_KEY: ctx.sshPrivateKey, _TOKEN: apiToken, _VIEW_PASSWORD: viewPassword, _BUG_WEBHOOK_URL: bugWebhookUrl },
             logging: "none",
         },
         { dependsOn: [provision], additionalSecretOutputs: ["stdout", "stderr"] },
