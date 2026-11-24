@@ -169,8 +169,6 @@
             Environment=WDA_LISTEN=8100
             # Same for WDA's MJPEG screen stream, which serve's live view relays.
             Environment=WDA_MJPEG_LISTEN=9100
-            # WDA scales the stream on the phone, so every hop carries about a quarter of the bytes.
-            Environment=WDA_MJPEG_SCALE=50
             WorkingDirectory=/var/lib/iphone-wda
             ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py up
             Restart=always
