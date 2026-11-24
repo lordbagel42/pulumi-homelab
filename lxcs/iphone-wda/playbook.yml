@@ -136,6 +136,8 @@
             Environment=IPHONE_WDA_HOME=/var/lib/iphone-wda
             # Serve WDA on this container's port 8100, wherever the phone's IP is.
             Environment=WDA_LISTEN=8100
+            # Same for WDA's MJPEG screen stream, which serve's live view relays.
+            Environment=WDA_MJPEG_LISTEN=9100
             WorkingDirectory=/var/lib/iphone-wda
             ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py up
             Restart=always

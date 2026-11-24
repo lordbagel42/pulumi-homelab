@@ -28,13 +28,16 @@ running on it. Agents talk to WDA directly at `http://<iphone-wifi-ip>:8100`.
 - `iphone-wda` runs `iphone.py up` as user `iphone-wda`, state in
   `/var/lib/iphone-wda`. It finds WDA through tunneld's tunnel address, and with
   `WDA_LISTEN=8100` serves it at `http://192.168.0.221:8100` (LAN only, no auth)
-  whatever the phone's Wi-Fi IP is.
+  whatever the phone's Wi-Fi IP is. `WDA_MJPEG_LISTEN=9100` does the same for
+  WDA's MJPEG screen stream.
 - `iphone-api` runs `iphone.py serve` on port 8200, a bearer-token API over WDA.
   It listens on the LAN because Traefik (LXC 203) proxies it: a Consul service
   with Traefik tags routes `https://iphone.bagelindustries.com`, and the existing
   `*.bagelindustries.com` Cloudflare tunnel carries it, like orca. The token is
   Infisical `prod` `/iphone-wda/IPHONE_API_TOKEN` (created by `managedSecret`);
   Pulumi writes it to `/etc/iphone-wda/api.env` (root, 0600).
+- The same site shows a live view of the screen at `/`, behind a password:
+  Infisical `prod` `/iphone-wda/IPHONE_VIEW_PASSWORD`, also in `api.env`.
 - `iphone-wda-resign.timer` checks every 6 hours and 10 minutes after boot, and
   runs `install-wda.sh` once the last success
   (`/var/lib/iphone-wda-resign/last-success`) is 6 days old. It fails with a clear

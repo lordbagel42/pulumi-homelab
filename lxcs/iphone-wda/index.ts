@@ -71,7 +71,14 @@ export function register(ctx: ServiceContext): void {
     });
 
     // Agents outside the LAN (Executor) read the same token from Infisical.
-    const apiToken = managedSecret("IPHONE_API_TOKEN", { ...ctx.infisicalConfig, secretPath: "/iphone-wda" });
+    const secrets = { ...ctx.infisicalConfig, secretPath: "/iphone-wda" };
+    const apiToken = managedSecret("IPHONE_API_TOKEN", secrets);
+    // The live view's login password: 24 URL-safe characters, typeable on a phone.
+    const viewPassword = managedSecret(
+        "IPHONE_VIEW_PASSWORD",
+        secrets,
+        `openssl rand -base64 18 | tr '+/' '-_'`,
+    );
     const apiEnv = new command.local.Command(
         "iphone-wda-api-env",
         {
@@ -82,10 +89,10 @@ key=$(mktemp)
 chmod 600 "$key"
 printf '%s\\n' "$_SSH_KEY" > "$key"
 trap 'rm -f "$key"' EXIT
-printf 'IPHONE_API_TOKEN=%s\\n' "$_TOKEN" | ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@${address} \\
+printf 'IPHONE_API_TOKEN=%s\\nIPHONE_VIEW_PASSWORD=%s\\n' "$_TOKEN" "$_VIEW_PASSWORD" | ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@${address} \\
     "install -d -m 0700 /etc/iphone-wda && umask 077 && cat > /etc/iphone-wda/api.env && systemctl restart iphone-api"
 `.trim(),
-            environment: { _SSH_KEY: ctx.sshPrivateKey, _TOKEN: apiToken },
+            environment: { _SSH_KEY: ctx.sshPrivateKey, _TOKEN: apiToken, _VIEW_PASSWORD: viewPassword },
             logging: "none",
         },
         { dependsOn: [provision], additionalSecretOutputs: ["stdout", "stderr"] },
