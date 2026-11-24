@@ -29,7 +29,7 @@ export function register(ctx: ServiceContext): void {
             nodeName: "optiplex",
             vmId: VMID,
             ip: address,
-            cpu: 1,
+            cpu: 3,
             memory: 1024,
             disk: 8,
             // local-lvm is ~95% full; the hdd directory store has room.

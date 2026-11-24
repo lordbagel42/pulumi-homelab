@@ -1,7 +1,7 @@
 # iPhone WebDriverAgent launcher
 
 Unprivileged Debian LXC **221** (`iphone-wda`) on **optiplex**, `192.168.0.221`,
-1 CPU, 1 GiB RAM, 8 GiB on the `hdd` store (local-lvm is nearly full). raygen's
+3 CPUs, 1 GiB RAM, 8 GiB on the `hdd` store (local-lvm is nearly full). raygen's
 iPhone is plugged into optiplex by USB; this container keeps WebDriverAgent (WDA)
 running on it. Agents talk to WDA directly at `http://<iphone-wifi-ip>:8100`.
 
