@@ -9,7 +9,7 @@ config:
   huddle-phone:channelId: C08T6CY7S10
   bambu-api:enabled: "true"
   bambu-api:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICKu8R0MF7Ord31qJPrzygHfwRf1frLzUgOzdTe62BUC root@localhost
-  bambu-api:image: bambu-api:7826264a1613bdfb52098028745bc6130bf6797c
+  bambu-api:image: bambu-api:791e47dbf6946b00773c7627de4d8bdf08fa418c
   chatgpt-bridge:enabled: "true"
   huddle-phone:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ6yM7aIrkYryZr3CbcrzwWZf9blGwwr2+sWuOKDEMS/ root@localhost
   chatgpt-bridge:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPuU5lQjHmJzJqWTYEFy2hUKUctFIBCCzFQpM8m66MVa root@chatgpt-bridge
