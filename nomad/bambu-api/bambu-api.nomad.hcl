@@ -63,6 +63,11 @@ job "bambu-api" {
         BAMBU_ENV_FILE       = "/run/secrets/bambu-api.env"
         BAMBU_PUBLIC_URL     = "https://bambuapi.raygen.dev"
         BAMBU_CORS_ORIGINS   = "https://bambu.raygen.dev"
+        # The cloud-print handler and the closed network plugins write temp
+        # files and logs; the task dir is the writable place on a read-only rootfs.
+        TMPDIR               = "$${NOMAD_TASK_DIR}"
+        # Sends bambu-print's stage log to the allocation logs.
+        BAMBU_PRINT_LOGS     = "1"
         ENVIRONMENT_REVISION = var.environment_revision
       }
 
