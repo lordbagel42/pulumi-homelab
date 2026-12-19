@@ -241,7 +241,7 @@ Type=simple
 User=llama
 Group=llama
 Environment=HOME=/var/lib/llama-cpp
-ExecStart=/opt/llama.cpp/current/llama-server --models-preset {PRESET_PATH} --host 0.0.0.0 --port {PORT} --models-max 4
+ExecStart=/opt/llama.cpp/current/llama-server --metrics --models-preset {PRESET_PATH} --host 0.0.0.0 --port {PORT} --models-max 4
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=300
