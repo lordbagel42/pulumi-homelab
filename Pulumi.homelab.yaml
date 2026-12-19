@@ -30,3 +30,5 @@ config:
   codex-api:enabled: "true"
   codex-api:publish: "true"
   june:enabled: "true"
+  llama-cpp:enabled: "true"
+  llama-cpp:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPVgUK7o3052fVZFkn9Nfpk/oIkOt6n7GaziKFiRNiRL root@llama-cpp
