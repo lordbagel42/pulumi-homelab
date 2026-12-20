@@ -68,6 +68,7 @@ ROUTER_MODELS = (
 PORT = 8080
 SERVICE = "llama-cpp.service"
 PRESET_PATH = "/etc/llama-cpp/models.ini"
+LOADER_PATH = "/usr/local/lib/llama-cpp/load-models.py"
 
 GW_URL = "https://ai.raygen.dev/gw.mjs"
 GW_BIN = "/usr/local/bin/gw"
@@ -76,6 +77,18 @@ GW_SERVICE = "gw-agent.service"
 
 
 def models_preset():
+    # All four models must stay resident in the RX 550's 4 GiB at once (about
+    # 3.6 GiB of buffers). The d1-omni and ASR projectors (audio/image encoders)
+    # run on the CPU, which roughly doubles their encode time but stays faster
+    # than real time; the TTS vocoder stays on the GPU because it is 5x slower
+    # on the CPU, and TTS gets a smaller context and ubatch instead (1024 still
+    # holds 26 s of speech). d1-omni keeps b/ub 4096: it reads each question in
+    # one batch. Every model keeps its quant and all layers on the GPU.
+    #
+    # Only TTS loads at startup. Its vocoder reserves a 1.5 GiB worst-case
+    # estimate while loading; if the other models already fill VRAM, amdgpu
+    # places its 908 MiB compute buffer in system memory and never moves it
+    # back. The unit's ExecStartPost loads the others once TTS is in.
     return """version = 1
 
 [*]
@@ -86,28 +99,31 @@ t = 2
 model = /var/lib/llama-cpp/models/Julia-1-Q8_0.gguf
 c = 2048
 flash-attn = on
-load-on-startup = true
+load-on-startup = false
 
 [d1-omni-600m]
 model = /var/lib/llama-cpp/models/d1-omni-600M-Q8_0.gguf
 mmproj = /var/lib/llama-cpp/models/mmproj-d1-omni-600M-Q8_0.gguf
+mmproj-offload = false
 c = 4096
 b = 4096
 ub = 4096
 flash-attn = on
-load-on-startup = true
+load-on-startup = false
 
 [qwen3-asr-0.6b]
 model = /var/lib/llama-cpp/models/Qwen3-ASR-0.6B-Q8_0.gguf
 mmproj = /var/lib/llama-cpp/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf
+mmproj-offload = false
 c = 4096
 flash-attn = on
-load-on-startup = true
+load-on-startup = false
 
 [qwen3-tts-0.6b]
 model = /var/lib/llama-cpp/models/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K_M.gguf
 mmproj = /var/lib/llama-cpp/models/mmproj-Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16.gguf
-c = 2048
+c = 1024
+ub = 64
 flash-attn = on
 tts-lang = en
 load-on-startup = true
@@ -254,6 +270,48 @@ def install_model():
     return changed
 
 
+def loader_script():
+    """Load the remaining router models one at a time after TTS."""
+    return f"""import json, time, urllib.request
+
+URL = "http://127.0.0.1:{PORT}"
+FIRST = "qwen3-tts-0.6b"
+REST = {[m for m in ROUTER_MODELS if m != "qwen3-tts-0.6b"]!r}
+
+
+def status():
+    try:
+        with urllib.request.urlopen(URL + "/v1/models", timeout=5) as response:
+            data = json.load(response)
+    except OSError:
+        return {{}}
+    return {{m["id"]: (m.get("status") or {{}}).get("value") for m in data.get("data", [])}}
+
+
+def wait(model):
+    for _ in range(240):
+        state = status().get(model)
+        if state == "loaded":
+            return
+        if state == "failed":
+            raise SystemExit(model + " failed to load")
+        time.sleep(1)
+    raise SystemExit(model + " did not load")
+
+
+wait(FIRST)
+for model in REST:
+    if status().get(model) != "loaded":
+        request = urllib.request.Request(
+            URL + "/models/load",
+            data=json.dumps({{"model": model}}).encode(),
+            headers={{"Content-Type": "application/json"}},
+        )
+        urllib.request.urlopen(request, timeout=30).read()
+    wait(model)
+"""
+
+
 def service_unit():
     return f"""[Unit]
 Description=llama.cpp router (Julia-1, d1-omni, ASR, TTS, Vulkan)
@@ -266,6 +324,7 @@ User=llama
 Group=llama
 Environment=HOME=/var/lib/llama-cpp
 ExecStart=/opt/llama.cpp/current/llama-server --metrics --models-preset {PRESET_PATH} --host 0.0.0.0 --port {PORT} --models-max 4
+ExecStartPost=/usr/bin/python3 {LOADER_PATH}
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=300
@@ -550,6 +609,8 @@ def main(payload):
     changed |= install_model()
     changed |= write(PRESET_PATH, models_preset())
     Path(PRESET_PATH).parent.chmod(0o755)
+    changed |= write(LOADER_PATH, loader_script())
+    Path(LOADER_PATH).parent.chmod(0o755)
     changed |= write(f"/etc/systemd/system/{SERVICE}", service_unit())
 
     run("systemctl", "daemon-reload")

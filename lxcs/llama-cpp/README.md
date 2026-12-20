@@ -8,9 +8,31 @@ Radeon RX 550/540-class GPU (4 GiB VRAM) through `/dev/dri/renderD128` while
 ## Models
 
 llama.cpp `b13509` (Ubuntu Vulkan x64 build, SHA-256 verified) runs in router
-mode on port **8080**. H2O Lightning is removed. All four lighter models are
-loaded together at startup and stay resident; the measured total is about
-**3.13 GB of VRAM**, leaving roughly 1.1 GB free. No model swapping is needed.
+mode on port **8080**. H2O Lightning is removed. All four lighter models stay
+loaded and fully resident in VRAM: about **3.6 GiB** of the card's 4 GiB, with
+every layer on the GPU. No model swapping is needed.
+
+Fitting all four took three trade-offs, measured on this card:
+
+- The d1-omni and ASR projectors (their audio and image encoders) run on the
+  CPU. That roughly doubles encode time (a 10 s clip: ASR 2.5 s to 5.7 s, d1-omni
+  0.44 s to 1.6 s) but stays faster than real time. The TTS vocoder stays on the
+  GPU, where it is 5x faster.
+- TTS uses a 1024-token context and ubatch 64 (26 s of speech still fits).
+- Only TTS loads at startup; `ExecStartPost` loads the other three after it. TTS
+  briefly reserves a 1.5 GiB worst-case estimate while loading, and if VRAM is
+  full then, amdgpu puts its 908 MiB vocoder buffer in system memory for good.
+
+Tower keeps the GPU out of runtime suspend (`80-llama-cpp-gpu-runpm.rules`,
+installed by `host-gpu.sh`). On suspend, amdgpu evicts every VRAM buffer to
+system memory, so the first request after a few idle seconds used to run with
+its weights in system memory: ASR generated about 10 tok/s instead of 50.
+
+Check where each model's buffers live; `drm-resident-vram` should match
+`drm-total-vram`:
+
+    ssh -i ~/.ssh/proxmox-pulumi root@192.168.0.223 \
+      'for p in $(pgrep -f "^/opt/llama.cpp/releases/.*--host 127"); do fd=$(ls -l /proc/$p/fd | awk "/renderD128/{print \$9; exit}"); grep -E "drm-(total|resident)-vram" /proc/$p/fdinfo/$fd; done'
 
 | Model ID | Model | Purpose | Endpoint |
 | --- | --- | --- | --- |
@@ -110,10 +132,8 @@ Its host key (scope `host: tower`) is Infisical `prod` `/llama-cpp`
 `/var/lib/gw-agent/.config/gw/agent-token` with mode 600. Each provisioning
 run fetches the latest `gw.mjs`.
 
-Tower runtime-suspends the RX 550 about 5 seconds after its last request. While
-it is suspended, amdgpu refuses the hwmon and `gpu_busy_percent` reads, so idle
-samples carry VRAM but no temperature, power, fan, or utilization. Print a sample
-without sending it:
+Because the GPU never suspends, every sample carries its temperature, power, fan,
+and utilization. Print a sample without sending it:
 
     ssh -i ~/.ssh/proxmox-pulumi root@192.168.0.223 \
       'runuser -u gw-agent -- env HOME=/var/lib/gw-agent gw agent --once --dry-run'

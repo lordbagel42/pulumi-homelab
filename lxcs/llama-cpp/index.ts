@@ -41,6 +41,27 @@ export function register(ctx: ServiceContext): void {
     const hostKey = config.get("sshHostKey");
     if (!hostKey) return;
 
+    // Keep the RX 550 out of runtime suspend on tower, so the models' weights
+    // stay resident in VRAM instead of being evicted to system memory when idle.
+    const hostGpu = fs.readFileSync(path.join(__dirname, "host-gpu.sh"), "utf8");
+    const runHostGpu = (action: string) =>
+        `ACTION=${action} sh -s <<'HOST_GPU'\n${hostGpu}\nHOST_GPU`;
+    const towerGpu = new command.remote.Command("llama-cpp-tower-gpu", {
+        connection: {
+            host: "192.168.0.9",
+            user: "root",
+            privateKey: ctx.sshPrivateKey,
+            hostKey: config.require("towerHostKey"),
+            dialErrorLimit: 20,
+            perDialTimeout: 10,
+        },
+        create: runHostGpu("create"),
+        update: runHostGpu("create"),
+        delete: runHostGpu("delete"),
+        triggers: [crypto.createHash("sha256").update(hostGpu).digest("hex")],
+        addPreviousOutputInEnv: false,
+    }, { parent: machine, dependsOn: [machine.machine] });
+
     const provisioner = fs.readFileSync(path.join(__dirname, "provision.py"), "utf8");
     const install = `set -eu
 if ! command -v python3 >/dev/null 2>&1; then
@@ -72,7 +93,7 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
         // The container is protected; the provisioning command may be replaced
         // when the pinned installer or model changes.
         protect: false,
-        dependsOn: [machine.machine],
+        dependsOn: [machine.machine, towerGpu],
         additionalSecretOutputs: ["stdout", "stderr"],
         customTimeouts: { create: "30m", update: "30m" },
     });
