@@ -5,7 +5,7 @@ import * as pulumi from "@pulumi/pulumi";
 import * as command from "@pulumi/command";
 import { ProxmoxMachine } from "../../framework/proxmox-machine";
 import { ip, ServiceContext } from "../../framework";
-import { lxcPassword } from "../../infisical";
+import { lxcPassword, readSecret } from "../../infisical";
 
 export const name = "llama-cpp";
 export const provides = ["llama-cpp-setup"];
@@ -60,7 +60,10 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
         },
         create: install,
         update: install,
-        stdin: JSON.stringify({ provisioner }),
+        // The gw host key (scope host: tower) reports metrics to ai.raygen.dev.
+        stdin: readSecret("GW_AGENT_TOKEN", secrets).apply((gwAgentToken) =>
+            JSON.stringify({ provisioner, gwAgentToken }),
+        ),
         triggers: [crypto.createHash("sha256").update(provisioner).digest("hex")],
         logging: "none",
         addPreviousOutputInEnv: false,
@@ -70,6 +73,7 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
         // when the pinned installer or model changes.
         protect: false,
         dependsOn: [machine.machine],
+        additionalSecretOutputs: ["stdout", "stderr"],
         customTimeouts: { create: "30m", update: "30m" },
     });
     ctx.commands.set("llama-cpp-setup", provision);

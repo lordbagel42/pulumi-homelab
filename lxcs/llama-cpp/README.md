@@ -93,7 +93,27 @@ writes `/etc/llama-cpp/models.ini`, starts the router with all four models
 preloaded, warms each model, confirms they all stay loaded, and verifies a
 llama-server process has the render node open. Model changes go in
 `provision.py`; rerunning the update re-downloads only what changed and removes
-unmanaged `.gguf` files (including the removed H2O files).
+unmanaged `.gguf` files (including the removed H2O files). It restarts
+`llama-cpp.service` only when the build, a model, the preset, or the unit changed,
+so unrelated provisioning changes leave the loaded models serving.
 
 The root password is Infisical `prod` `/llama-cpp` `lxc-root-llama-cpp`, created
 by `lxcPassword`. The service is LAN-only and has no reverse proxy or API key.
+
+## Host metrics agent
+
+`gw-agent.service` runs `gw agent` (the ai.raygen.dev CLI, on Debian's Node 20)
+as the unprivileged `gw-agent` user and reports CPU, RAM, GPU, VRAM, disk,
+network, and the largest processes to the gateway's Hosts page every 30 seconds.
+Its host key (scope `host: tower`) is Infisical `prod` `/llama-cpp`
+`GW_AGENT_TOKEN`; provisioning writes it to
+`/var/lib/gw-agent/.config/gw/agent-token` with mode 600. Each provisioning
+run fetches the latest `gw.mjs`.
+
+Tower runtime-suspends the RX 550 about 5 seconds after its last request. While
+it is suspended, amdgpu refuses the hwmon and `gpu_busy_percent` reads, so idle
+samples carry VRAM but no temperature, power, fan, or utilization. Print a sample
+without sending it:
+
+    ssh -i ~/.ssh/proxmox-pulumi root@192.168.0.223 \
+      'runuser -u gw-agent -- env HOME=/var/lib/gw-agent gw agent --once --dry-run'

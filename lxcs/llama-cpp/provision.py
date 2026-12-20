@@ -69,6 +69,11 @@ PORT = 8080
 SERVICE = "llama-cpp.service"
 PRESET_PATH = "/etc/llama-cpp/models.ini"
 
+GW_URL = "https://ai.raygen.dev/gw.mjs"
+GW_BIN = "/usr/local/bin/gw"
+GW_HOME = "/var/lib/gw-agent"
+GW_SERVICE = "gw-agent.service"
+
 
 def models_preset():
     return """version = 1
@@ -151,7 +156,14 @@ def download(url, destination, expected_sha256):
 
 
 def write(path, content, mode=0o644):
+    """Write a file atomically; return False when it already matched."""
     path = Path(path)
+    if (
+        path.is_file()
+        and path.read_text() == content
+        and path.stat().st_mode & 0o7777 == mode
+    ):
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=path.parent, prefix=path.name + ".", delete=False
@@ -160,9 +172,11 @@ def write(path, content, mode=0o644):
         os.fchmod(staged.fileno(), mode)
         temporary = Path(staged.name)
     os.replace(temporary, path)
+    return True
 
 
 def install_llama():
+    """Install the pinned build; return True when `current` changed."""
     root = Path("/opt/llama.cpp")
     releases = root / "releases"
     release = releases / LLAMA_BUILD
@@ -171,6 +185,7 @@ def install_llama():
     releases.mkdir(parents=True, exist_ok=True)
     releases.chmod(0o755)
     marker = release / ".sha256"
+    installed = False
     if not (
         marker.is_file()
         and marker.read_text().strip() == LLAMA_SHA256
@@ -208,26 +223,35 @@ def install_llama():
             if release.exists():
                 shutil.rmtree(release)
             os.rename(candidate, release)
+            installed = True
     current = root / "current"
+    if current.is_symlink() and os.readlink(current) == str(release):
+        return installed
     replacement = root / "current.new"
     replacement.unlink(missing_ok=True)
     replacement.symlink_to(release)
     os.replace(replacement, current)
+    return True
 
 
 def install_model():
+    """Download missing or changed models; return True when any changed."""
     models = Path("/var/lib/llama-cpp/models")
     models.mkdir(parents=True, exist_ok=True)
     models.chmod(0o755)
+    changed = False
     for name, (url, expected_sha256) in MODELS.items():
         path = models / name
         if path.is_file() and sha256(path) == expected_sha256:
             continue
         download(url, path, expected_sha256)
         path.chmod(0o644)
+        changed = True
     for path in models.glob("*.gguf"):
         if path.name not in MODELS:
             path.unlink()
+            changed = True
+    return changed
 
 
 def service_unit():
@@ -254,6 +278,85 @@ ReadWritePaths=/var/lib/llama-cpp
 [Install]
 WantedBy=multi-user.target
 """
+
+
+def gw_agent_unit():
+    # The agent only reads /proc and world-readable sysfs (/sys/class/drm and
+    # the RX 550's hwmon), so it runs unprivileged with a read-only system.
+    return f"""[Unit]
+Description=gw host agent (metrics to ai.raygen.dev)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gw-agent
+Group=gw-agent
+Environment=HOME={GW_HOME}
+ExecStart={GW_BIN} agent
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def install_gw_agent(token):
+    """Install Node, the gw CLI, its host key, and gw-agent.service."""
+    if not token:
+        raise ValueError("Missing gw agent token")
+    run(
+        "apt-get",
+        "install",
+        "-y",
+        "--no-install-recommends",
+        "nodejs",
+    )
+    try:
+        account = pwd.getpwnam("gw-agent")
+    except KeyError:
+        run(
+            "useradd",
+            "--system",
+            "--user-group",
+            "--home-dir",
+            GW_HOME,
+            "--shell",
+            "/usr/sbin/nologin",
+            "gw-agent",
+        )
+        account = pwd.getpwnam("gw-agent")
+
+    request = urllib.request.Request(GW_URL, headers={"User-Agent": "pulumi-homelab/llama-cpp"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        cli = response.read().decode()
+    if not cli.startswith("#!/usr/bin/env node\n"):
+        raise ValueError(f"{GW_URL} is not the gw CLI")
+    changed = write(GW_BIN, cli, 0o755)
+
+    config = Path(GW_HOME) / ".config" / "gw"
+    for folder in (Path(GW_HOME), config.parent, config):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        folder.chmod(0o700)
+        os.chown(folder, account.pw_uid, account.pw_gid)
+    token_path = config / "agent-token"
+    changed |= write(token_path, token.strip() + "\n", 0o600)
+    os.chown(token_path, account.pw_uid, account.pw_gid)
+
+    changed |= write(f"/etc/systemd/system/{GW_SERVICE}", gw_agent_unit())
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", GW_SERVICE)
+    if changed:
+        run("systemctl", "restart", GW_SERVICE)
+    else:
+        run("systemctl", "start", GW_SERVICE)
+    time.sleep(5)
+    run("systemctl", "is-active", "--quiet", GW_SERVICE)
 
 
 def router_status():
@@ -403,7 +506,7 @@ def warmup_all():
         raise RuntimeError("qwen3-tts-0.6b warmup did not return WAV audio")
 
 
-def main(_payload):
+def main(payload):
     os.umask(0o077)
     if not re.fullmatch(r"[0-9a-f]{64}", LLAMA_SHA256):
         raise ValueError("Invalid llama.cpp checksum")
@@ -443,15 +546,19 @@ def main(_payload):
     home.chmod(0o700)
     os.chown(home, account.pw_uid, account.pw_gid)
 
-    install_llama()
-    install_model()
-    write(PRESET_PATH, models_preset())
+    changed = install_llama()
+    changed |= install_model()
+    changed |= write(PRESET_PATH, models_preset())
     Path(PRESET_PATH).parent.chmod(0o755)
-    write(f"/etc/systemd/system/{SERVICE}", service_unit())
+    changed |= write(f"/etc/systemd/system/{SERVICE}", service_unit())
 
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", SERVICE)
-    run("systemctl", "restart", SERVICE)
+    # Restart only for a new build, model, preset, or unit, so applying
+    # unrelated changes (such as the gw agent) does not drop the models in service.
+    active = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0
+    if changed or not active:
+        run("systemctl", "restart", SERVICE)
     for _ in range(300):
         statuses = router_status()
         if all(statuses.get(model) == "loaded" for model in ROUTER_MODELS):
@@ -471,6 +578,8 @@ def main(_payload):
         raise RuntimeError(f"models did not stay loaded: {statuses}")
     if not render_node_open():
         raise RuntimeError("llama-server did not open the Vulkan render node")
+
+    install_gw_agent(payload.get("gwAgentToken"))
 
 
 if __name__ == "__main__":
