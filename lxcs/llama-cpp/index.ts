@@ -63,6 +63,7 @@ export function register(ctx: ServiceContext): void {
     }, { parent: machine, dependsOn: [machine.machine] });
 
     const provisioner = fs.readFileSync(path.join(__dirname, "provision.py"), "utf8");
+    const sttServer = fs.readFileSync(path.join(__dirname, "stt_server.py"), "utf8");
     const install = `set -eu
 if ! command -v python3 >/dev/null 2>&1; then
     apt-get update -qq </dev/null
@@ -83,9 +84,9 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
         update: install,
         // The gw host key (scope host: tower) reports metrics to ai.raygen.dev.
         stdin: readSecret("GW_AGENT_TOKEN", secrets).apply((gwAgentToken) =>
-            JSON.stringify({ provisioner, gwAgentToken }),
+            JSON.stringify({ provisioner, gwAgentToken, sttServer }),
         ),
-        triggers: [crypto.createHash("sha256").update(provisioner).digest("hex")],
+        triggers: [crypto.createHash("sha256").update(provisioner).update(sttServer).digest("hex")],
         logging: "none",
         addPreviousOutputInEnv: false,
     }, {

@@ -17,7 +17,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-import uuid
 import wave
 from pathlib import Path
 
@@ -41,14 +40,6 @@ MODELS = {
         "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/mmproj-d1-omni-600M-Q8_0.gguf",
         "df887978550cdbb45f0f57d7b436a0f844689f9f561395a144ced500606c3a89",
     ),
-    "Qwen3-ASR-0.6B-Q8_0.gguf": (
-        "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf",
-        "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d",
-    ),
-    "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf": (
-        "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/main/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
-        "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d",
-    ),
     "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K_M.gguf": (
         "https://huggingface.co/super-libre/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K_M.gguf",
         "3e613240639925654d4d1463aff4935d1b5f48c3501d4e8d1deca7b047e264b9",
@@ -61,7 +52,6 @@ MODELS = {
 ROUTER_MODELS = (
     "julia-1",
     "d1-omni-600m",
-    "qwen3-asr-0.6b",
     "qwen3-tts-0.6b",
 )
 
@@ -75,15 +65,31 @@ GW_BIN = "/usr/local/bin/gw"
 GW_HOME = "/var/lib/gw-agent"
 GW_SERVICE = "gw-agent.service"
 
+# Streaming speech-to-text, a separate CPU service on port 8090 (stt_server.py).
+# Kroko EN (a 2025 streaming zipformer, CC-BY-SA) instead of Nemotron Speech
+# Streaming 0.6B: on this LXC's 2 Athlon cores Nemotron ran at RTF 1.0 (560 ms
+# chunks) and 0.66 (1120 ms), and 1.46 while d1-omni was busy; Kroko runs at
+# 0.12, 0.25 under the same load, with casing and punctuation.
+STT_MODEL_ID = "kroko-asr-en-streaming"
+STT_MODEL = "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06"
+STT_MODEL_SHA256 = "c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834"
+STT_MODEL_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+    f"{STT_MODEL}.tar.bz2"
+)
+STT_REQUIREMENTS = "sherpa-onnx==2.0.4\nnumpy==2.5.5\naiohttp==3.14.5\n"
+STT_HOME = Path("/var/lib/stt")
+STT_APP = Path("/opt/stt")
+STT_PORT = 8090
+STT_SERVICE = "stt.service"
+
 
 def models_preset():
-    # All four models must stay resident in the RX 550's 4 GiB at once (about
-    # 3.6 GiB of buffers). The d1-omni and ASR projectors (audio/image encoders)
-    # run on the CPU, which roughly doubles their encode time but stays faster
-    # than real time; the TTS vocoder stays on the GPU because it is 5x slower
-    # on the CPU, and TTS gets a smaller context and ubatch instead (1024 still
-    # holds 26 s of speech). d1-omni keeps b/ub 4096: it reads each question in
-    # one batch. Every model keeps its quant and all layers on the GPU.
+    # All three models must stay resident in the RX 550's 4 GiB at once (about
+    # 3 GiB of buffers). The TTS vocoder needs a smaller context and ubatch to
+    # fit (1024 still holds 26 s of speech). d1-omni keeps b/ub 4096: it reads
+    # each question in one batch. Every model keeps its quant and all layers on
+    # the GPU. Speech recognition runs on the CPU in stt.service instead.
     #
     # Only TTS loads at startup. Its vocoder reserves a 1.5 GiB worst-case
     # estimate while loading; if the other models already fill VRAM, amdgpu
@@ -104,18 +110,9 @@ load-on-startup = false
 [d1-omni-600m]
 model = /var/lib/llama-cpp/models/d1-omni-600M-Q8_0.gguf
 mmproj = /var/lib/llama-cpp/models/mmproj-d1-omni-600M-Q8_0.gguf
-mmproj-offload = false
 c = 4096
 b = 4096
 ub = 4096
-flash-attn = on
-load-on-startup = false
-
-[qwen3-asr-0.6b]
-model = /var/lib/llama-cpp/models/Qwen3-ASR-0.6B-Q8_0.gguf
-mmproj = /var/lib/llama-cpp/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf
-mmproj-offload = false
-c = 4096
 flash-attn = on
 load-on-startup = false
 
@@ -314,7 +311,7 @@ for model in REST:
 
 def service_unit():
     return f"""[Unit]
-Description=llama.cpp router (Julia-1, d1-omni, ASR, TTS, Vulkan)
+Description=llama.cpp router (Julia-1, d1-omni, TTS, Vulkan)
 After=network-online.target
 Wants=network-online.target
 
@@ -418,6 +415,103 @@ def install_gw_agent(token):
     run("systemctl", "is-active", "--quiet", GW_SERVICE)
 
 
+def stt_unit():
+    return f"""[Unit]
+Description=Streaming speech-to-text ({STT_MODEL_ID}, sherpa-onnx CPU)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stt
+Group=stt
+Environment=HOME={STT_HOME}
+Environment=STT_MODEL_ID={STT_MODEL_ID}
+Environment=STT_MODEL_DIR={STT_HOME}/models/{STT_MODEL}
+Environment=STT_THREADS=2
+Environment=STT_PORT={STT_PORT}
+ExecStart={STT_APP}/venv/bin/python {STT_APP}/server.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def install_stt(server):
+    """Install the pinned venv, model, server, and stt.service; wait for /health."""
+    if not server:
+        raise ValueError("Missing stt_server.py")
+    run("apt-get", "install", "-y", "--no-install-recommends", "ffmpeg", "python3-venv", "bzip2")
+    try:
+        account = pwd.getpwnam("stt")
+    except KeyError:
+        run(
+            "useradd", "--system", "--user-group", "--home-dir", str(STT_HOME),
+            "--shell", "/usr/sbin/nologin", "stt",
+        )
+        account = pwd.getpwnam("stt")
+    STT_HOME.mkdir(mode=0o755, exist_ok=True)
+    os.chown(STT_HOME, account.pw_uid, account.pw_gid)
+    STT_APP.mkdir(mode=0o755, exist_ok=True)
+    STT_APP.chmod(0o755)
+
+    # Rebuild the venv only when the pinned requirements change.
+    changed = False
+    venv = STT_APP / "venv"
+    if write(STT_APP / "requirements.txt", STT_REQUIREMENTS) or not (venv / "bin" / "python").exists():
+        if venv.exists():
+            shutil.rmtree(venv)
+        run("python3", "-m", "venv", str(venv))
+        run(str(venv / "bin" / "pip"), "install", "--quiet", "--no-cache-dir", "-r", str(STT_APP / "requirements.txt"))
+        run("chmod", "-R", "a+rX", str(venv))
+        changed = True
+
+    models = STT_HOME / "models"
+    models.mkdir(mode=0o755, exist_ok=True)
+    models.chmod(0o755)
+    target = models / STT_MODEL
+    marker = target / ".sha256"
+    if not (marker.is_file() and marker.read_text().strip() == STT_MODEL_SHA256):
+        with tempfile.TemporaryDirectory(prefix="stt-model-", dir=models) as folder:
+            archive = Path(folder) / "model.tar.bz2"
+            download(STT_MODEL_URL, archive, STT_MODEL_SHA256)
+            with tarfile.open(archive) as package:
+                package.extractall(folder, filter="data")
+            extracted = Path(folder) / STT_MODEL
+            if not extracted.is_dir():
+                raise ValueError("Unexpected speech model archive layout")
+            write(extracted / ".sha256", STT_MODEL_SHA256 + "\n")
+            run("chmod", "-R", "a+rX", str(extracted))
+            if target.exists():
+                shutil.rmtree(target)
+            os.rename(extracted, target)
+        changed = True
+    for path in models.iterdir():
+        if path.name != STT_MODEL and path.is_dir():
+            shutil.rmtree(path)
+
+    changed |= write(STT_APP / "server.py", server)
+    changed |= write(f"/etc/systemd/system/{STT_SERVICE}", stt_unit())
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", STT_SERVICE)
+    run("systemctl", "restart" if changed else "start", STT_SERVICE)
+    for _ in range(120):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{STT_PORT}/health", timeout=3) as response:
+                if json.load(response).get("status") == "ok":
+                    return
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    raise RuntimeError(f"{STT_SERVICE} did not become healthy")
+
+
 def router_status():
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/v1/models", timeout=3) as response:
@@ -493,29 +587,6 @@ def post_json(path, payload):
     return body
 
 
-def post_multipart(path, fields, filename, content):
-    boundary = "----amp" + uuid.uuid4().hex
-    chunks = []
-    for key, value in fields.items():
-        chunks.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
-        )
-    chunks.append(
-        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: audio/wav\r\n\r\n'.encode()
-        + content
-        + b"\r\n"
-    )
-    chunks.append(f"--{boundary}--\r\n".encode())
-    status, body = post(
-        path,
-        b"".join(chunks),
-        f"multipart/form-data; boundary={boundary}",
-    )
-    if status != 200:
-        raise RuntimeError(f"{path} returned HTTP {status}: {body[:1000]!r}")
-    return body
-
-
 def warmup_all():
     wav = sample_wav()
     answers = json.loads(post_json("/v1/systemone", {
@@ -545,15 +616,6 @@ def warmup_all():
     }))
     if not answers.get("answers"):
         raise RuntimeError("d1-omni-600m warmup returned an invalid response")
-
-    transcript = json.loads(post_multipart(
-        "/v1/audio/transcriptions",
-        {"model": "qwen3-asr-0.6b", "max_tokens": "16"},
-        "warmup.wav",
-        wav,
-    ))
-    if transcript.get("type") != "transcript.text.done":
-        raise RuntimeError("qwen3-asr-0.6b warmup returned an invalid response")
 
     speech = post_json("/v1/audio/speech", {
         "model": "qwen3-tts-0.6b",
@@ -641,6 +703,7 @@ def main(payload):
         raise RuntimeError("llama-server did not open the Vulkan render node")
 
     install_gw_agent(payload.get("gwAgentToken"))
+    install_stt(payload.get("sttServer"))
 
 
 if __name__ == "__main__":

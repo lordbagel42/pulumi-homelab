@@ -8,25 +8,19 @@ Radeon RX 550/540-class GPU (4 GiB VRAM) through `/dev/dri/renderD128` while
 ## Models
 
 llama.cpp `b13509` (Ubuntu Vulkan x64 build, SHA-256 verified) runs in router
-mode on port **8080**. H2O Lightning is removed. All four lighter models stay
-loaded and fully resident in VRAM: about **3.6 GiB** of the card's 4 GiB, with
-every layer on the GPU. No model swapping is needed.
+mode on port **8080**. Its three models stay loaded and fully resident in VRAM:
+about **3 GiB** of the card's 4 GiB, with every layer and both projectors on the
+GPU. Speech recognition is a separate CPU service on port 8090 (below).
 
-Fitting all four took three trade-offs, measured on this card:
-
-- The d1-omni and ASR projectors (their audio and image encoders) run on the
-  CPU. That roughly doubles encode time (a 10 s clip: ASR 2.5 s to 5.7 s, d1-omni
-  0.44 s to 1.6 s) but stays faster than real time. The TTS vocoder stays on the
-  GPU, where it is 5x faster.
 - TTS uses a 1024-token context and ubatch 64 (26 s of speech still fits).
-- Only TTS loads at startup; `ExecStartPost` loads the other three after it. TTS
+- Only TTS loads at startup; `ExecStartPost` loads the others after it. TTS
   briefly reserves a 1.5 GiB worst-case estimate while loading, and if VRAM is
   full then, amdgpu puts its 908 MiB vocoder buffer in system memory for good.
 
 Tower keeps the GPU out of runtime suspend (`80-llama-cpp-gpu-runpm.rules`,
 installed by `host-gpu.sh`). On suspend, amdgpu evicts every VRAM buffer to
 system memory, so the first request after a few idle seconds used to run with
-its weights in system memory: ASR generated about 10 tok/s instead of 50.
+its weights in system memory and ran about 5x slower.
 
 Check where each model's buffers live; `drm-resident-vram` should match
 `drm-total-vram`:
@@ -38,10 +32,9 @@ Check where each model's buffers live; `drm-resident-vram` should match
 | --- | --- | --- | --- |
 | `julia-1` | Julia-1 144M Q8_0 | Fast text decisions, 50+ languages | `POST /v1/systemone` |
 | `d1-omni-600m` | LiquidAI d1-omni-600M Q8_0 + projector | Text/image/audio decisions (QAJ equivalent) | `POST /v1/systemone` |
-| `qwen3-asr-0.6b` | Qwen3-ASR-0.6B Q8_0 + projector | Speech recognition, 30 languages | `POST /v1/audio/transcriptions` |
 | `qwen3-tts-0.6b` | Qwen3-TTS-12Hz-0.6B-CustomVoice Q4_K_M + projector | Speech synthesis, default voice | `POST /v1/audio/speech` or `/tts` |
 
-Julia-1, Qwen3-ASR, and Qwen3-TTS are Apache 2.0. d1-omni-600M uses the LFM Open
+Julia-1 and Qwen3-TTS are Apache 2.0. d1-omni-600M uses the LFM Open
 License 1.0, so review its terms before commercial use.
 
 Qwen-Audio-Jev itself is not used: upstream llama.cpp has no public port for its
@@ -75,12 +68,9 @@ For audio decisions, pass the clip as a data URL in `files`:
 }
 ```
 
-Speech recognition and synthesis use the OpenAI-compatible endpoints:
+Speech synthesis uses the OpenAI-compatible endpoint:
 
 ```bash
-curl http://192.168.0.223:8080/v1/audio/transcriptions \
-  -F model=qwen3-asr-0.6b -F file=@speech.wav
-
 curl http://192.168.0.223:8080/v1/audio/speech \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen3-tts-0.6b","input":"Hello, this is a test."}' \
@@ -88,8 +78,7 @@ curl http://192.168.0.223:8080/v1/audio/speech \
 ```
 
 `llama-server` currently synthesizes Qwen3-TTS with its default voice; the
-`voice` field is ignored for this model in this build. Generated speech was
-round-tripped through Qwen3-ASR and transcribed correctly.
+`voice` field is ignored for this model in this build.
 
 ## Operations
 
@@ -111,8 +100,8 @@ The LXC is created first. Enroll its host key from Tower, then set
 The next targeted Pulumi update runs `provision.py` over verified SSH. It
 installs Mesa's RADV Vulkan driver, verifies the GPU is visible to Vulkan,
 downloads and SHA-256-verifies every pinned model into `/var/lib/llama-cpp/models`,
-writes `/etc/llama-cpp/models.ini`, starts the router with all four models
-preloaded, warms each model, confirms they all stay loaded, and verifies a
+writes `/etc/llama-cpp/models.ini`, starts the router with all three models
+loaded, warms each model, confirms they all stay loaded, and verifies a
 llama-server process has the render node open. Model changes go in
 `provision.py`; rerunning the update re-downloads only what changed and removes
 unmanaged `.gguf` files (including the removed H2O files). It restarts
@@ -121,6 +110,38 @@ so unrelated provisioning changes leave the loaded models serving.
 
 The root password is Infisical `prod` `/llama-cpp` `lxc-root-llama-cpp`, created
 by `lxcPassword`. The service is LAN-only and has no reverse proxy or API key.
+
+## Streaming speech-to-text
+
+`stt.service` serves streaming speech recognition on **port 8090**, on the CPU,
+as the unprivileged `stt` user (`/opt/stt/server.py` from `stt_server.py`, in a
+venv pinned by `provision.py`). The gateway reaches it through the Workers VPC
+service `rx550-stt`. The model is **Kroko EN** (`kroko-asr-en-streaming`), a 2025
+sherpa-onnx streaming zipformer with casing and punctuation, licensed CC-BY-SA.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /health` | `{"status":"ok"}` |
+| `GET /v1/models` | OpenAI model list |
+| `POST /v1/audio/transcriptions` | OpenAI multipart (`file`, `model`, `response_format` json/text/verbose_json); any format via ffmpeg; `stream=true` replies with `transcript.text.delta` and `transcript.text.done` SSE events; sets `x-audio-duration` |
+| `GET /v1/audio/transcriptions/stream` | WebSocket: binary 16-bit LE PCM (16 kHz mono, or `?sample_rate=`), then `{"type":"end"}`; replies `ready`, `partial`, `final` (after 0.8 s of silence), then `done` |
+
+Each process runs at most 2 transcriptions or streams at once (others get HTTP
+503 or WebSocket close 1013), and a stream ends after 30 minutes.
+
+Nemotron Speech Streaming EN 0.6B was the first choice, but this LXC's two
+Athlon X4 950 cores are too slow for it. Real-time factor (lower is faster) on
+the same 30 s LibriSpeech clip, 2 threads:
+
+| Model | Idle | d1-omni busy | WER (30 s clip) |
+| --- | --- | --- | --- |
+| Nemotron 0.6B, 560 ms chunks | 0.99 | not run | 0% |
+| Nemotron 0.6B, 1120 ms chunks | 0.66 | 1.46 | 0% |
+| NeMo FastConformer, 480 ms (no casing) | 0.30 | 0.66 | 0% |
+| **Kroko EN zipformer (~1.3 s chunks)** | **0.12** | **0.25** | 1.3% |
+
+Extra threads do not help: the container's cgroup allows 2 CPUs. Live partials
+arrive about every 1.3 s.
 
 ## Host metrics agent
 
