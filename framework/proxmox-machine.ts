@@ -68,6 +68,8 @@ export interface ProxmoxMachineArgs {
     tags?: string[];
     nesting?: boolean;
     privileged?: boolean;
+    /** LXC only: host device nodes to create in the container, such as /dev/dri/renderD128. */
+    devicePassthroughs?: proxmox.types.input.ContainerLegacyDevicePassthrough[];
 
     // Auth
     sshKeys: string[];
@@ -129,6 +131,7 @@ export class ProxmoxMachine extends pulumi.ComponentResource {
                     },
                 },
                 features: { nesting: args.nesting || false },
+                devicePassthroughs: args.devicePassthroughs,
                 unprivileged: !args.privileged,
                 tags: args.tags || [],
                 startOnBoot: true,

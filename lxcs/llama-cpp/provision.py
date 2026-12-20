@@ -1,0 +1,477 @@
+"""Install pinned llama.cpp and its model router, then start llama-server."""
+
+import base64
+import hashlib
+import io
+import json
+import math
+import os
+import pwd
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+import wave
+from pathlib import Path
+
+LLAMA_BUILD = "b13509"
+LLAMA_SHA256 = "e80180d43a56a8738a19e8dbf65b8c756c598636fa4f8506db2372d3f8c75976"
+LLAMA_URL = (
+    "https://github.com/ggml-org/llama.cpp/releases/download/"
+    f"{LLAMA_BUILD}/llama-{LLAMA_BUILD}-bin-ubuntu-vulkan-x64.tar.gz"
+)
+
+MODELS = {
+    "Julia-1-Q8_0.gguf": (
+        "https://huggingface.co/ggml-org/Julia-1-GGUF/resolve/main/Julia-1-Q8_0.gguf",
+        "ff6cbbe856f1810a8b171528ea908d3b43b5742e73f0698689467559078f347d",
+    ),
+    "d1-omni-600M-Q8_0.gguf": (
+        "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/d1-omni-600M-Q8_0.gguf",
+        "cd94463f4cac9c700ec6750df8df005bb6846de410e159d1f5e985e1171693d3",
+    ),
+    "mmproj-d1-omni-600M-Q8_0.gguf": (
+        "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/mmproj-d1-omni-600M-Q8_0.gguf",
+        "df887978550cdbb45f0f57d7b436a0f844689f9f561395a144ced500606c3a89",
+    ),
+    "Qwen3-ASR-0.6B-Q8_0.gguf": (
+        "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf",
+        "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d",
+    ),
+    "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf": (
+        "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/main/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
+        "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d",
+    ),
+    "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K_M.gguf": (
+        "https://huggingface.co/super-libre/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K_M.gguf",
+        "3e613240639925654d4d1463aff4935d1b5f48c3501d4e8d1deca7b047e264b9",
+    ),
+    "mmproj-Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16.gguf": (
+        "https://huggingface.co/super-libre/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/mmproj-Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16.gguf",
+        "ca81d42b9781a7138fb2ab0170725c29bf5ebbe09c9eb052a8be26e2efe51f77",
+    ),
+}
+ROUTER_MODELS = (
+    "julia-1",
+    "d1-omni-600m",
+    "qwen3-asr-0.6b",
+    "qwen3-tts-0.6b",
+)
+
+PORT = 8080
+SERVICE = "llama-cpp.service"
+PRESET_PATH = "/etc/llama-cpp/models.ini"
+
+
+def models_preset():
+    return """version = 1
+
+[*]
+ngl = 99
+t = 2
+
+[julia-1]
+model = /var/lib/llama-cpp/models/Julia-1-Q8_0.gguf
+c = 2048
+flash-attn = on
+load-on-startup = true
+
+[d1-omni-600m]
+model = /var/lib/llama-cpp/models/d1-omni-600M-Q8_0.gguf
+mmproj = /var/lib/llama-cpp/models/mmproj-d1-omni-600M-Q8_0.gguf
+c = 4096
+b = 4096
+ub = 4096
+flash-attn = on
+load-on-startup = true
+
+[qwen3-asr-0.6b]
+model = /var/lib/llama-cpp/models/Qwen3-ASR-0.6B-Q8_0.gguf
+mmproj = /var/lib/llama-cpp/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf
+c = 4096
+flash-attn = on
+load-on-startup = true
+
+[qwen3-tts-0.6b]
+model = /var/lib/llama-cpp/models/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K_M.gguf
+mmproj = /var/lib/llama-cpp/models/mmproj-Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16.gguf
+c = 2048
+flash-attn = on
+tts-lang = en
+load-on-startup = true
+"""
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, stdin=subprocess.DEVNULL, **kwargs)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url, destination, expected_sha256):
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent,
+            prefix=destination.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as staged:
+            temporary = Path(staged.name)
+            digest = hashlib.sha256()
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "pulumi-homelab/llama-cpp"}
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
+                while chunk := response.read(1024 * 1024):
+                    digest.update(chunk)
+                    staged.write(chunk)
+            if digest.hexdigest() != expected_sha256:
+                raise ValueError(f"SHA-256 mismatch for {url}")
+        os.replace(temporary, destination)
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+def write(path, content, mode=0o644):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=path.name + ".", delete=False
+    ) as staged:
+        staged.write(content.encode())
+        os.fchmod(staged.fileno(), mode)
+        temporary = Path(staged.name)
+    os.replace(temporary, path)
+
+
+def install_llama():
+    root = Path("/opt/llama.cpp")
+    releases = root / "releases"
+    release = releases / LLAMA_BUILD
+    root.mkdir(parents=True, exist_ok=True)
+    root.chmod(0o755)
+    releases.mkdir(parents=True, exist_ok=True)
+    releases.chmod(0o755)
+    marker = release / ".sha256"
+    if not (
+        marker.is_file()
+        and marker.read_text().strip() == LLAMA_SHA256
+        and (release / "llama-server").is_file()
+    ):
+        with tempfile.TemporaryDirectory(prefix="llama-install-") as folder:
+            archive = Path(folder) / "llama.tar.gz"
+            download(LLAMA_URL, archive, LLAMA_SHA256)
+            with tarfile.open(archive) as package:
+                for member in package.getmembers():
+                    name = Path(member.name)
+                    if name.is_absolute() or ".." in name.parts:
+                        raise ValueError(f"Unsafe archive member: {member.name}")
+                    if member.issym() or member.islnk():
+                        target = Path(member.linkname)
+                        if target.is_absolute() or ".." in target.parts:
+                            raise ValueError(f"Unsafe archive link: {member.linkname}")
+                package.extractall(folder, filter="tar")
+            extracted = [entry for entry in Path(folder).iterdir() if entry.is_dir()]
+            if len(extracted) != 1:
+                raise ValueError("Unexpected llama.cpp archive layout")
+            candidate = releases / f".{LLAMA_BUILD}.new"
+            if candidate.exists():
+                shutil.rmtree(candidate)
+            shutil.move(str(extracted[0]), candidate)
+            candidate.chmod(0o755)
+            for path in candidate.rglob("*"):
+                if path.is_symlink():
+                    continue
+                if path.is_dir():
+                    path.chmod(0o755)
+                else:
+                    path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
+            write(candidate / ".sha256", LLAMA_SHA256 + "\n")
+            if release.exists():
+                shutil.rmtree(release)
+            os.rename(candidate, release)
+    current = root / "current"
+    replacement = root / "current.new"
+    replacement.unlink(missing_ok=True)
+    replacement.symlink_to(release)
+    os.replace(replacement, current)
+
+
+def install_model():
+    models = Path("/var/lib/llama-cpp/models")
+    models.mkdir(parents=True, exist_ok=True)
+    models.chmod(0o755)
+    for name, (url, expected_sha256) in MODELS.items():
+        path = models / name
+        if path.is_file() and sha256(path) == expected_sha256:
+            continue
+        download(url, path, expected_sha256)
+        path.chmod(0o644)
+    for path in models.glob("*.gguf"):
+        if path.name not in MODELS:
+            path.unlink()
+
+
+def service_unit():
+    return f"""[Unit]
+Description=llama.cpp router (Julia-1, d1-omni, ASR, TTS, Vulkan)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llama
+Group=llama
+Environment=HOME=/var/lib/llama-cpp
+ExecStart=/opt/llama.cpp/current/llama-server --metrics --models-preset {PRESET_PATH} --host 0.0.0.0 --port {PORT} --models-max 4
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/llama-cpp
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def router_status():
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/v1/models", timeout=3) as response:
+            data = json.load(response)
+        return {
+            model["id"]: (model.get("status") or {}).get("value")
+            for model in data.get("data", [])
+        }
+    except (OSError, ValueError):
+        return {}
+
+
+def render_node_open():
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if b"llama-server" not in (proc / "cmdline").read_bytes():
+                continue
+            for fd in (proc / "fd").iterdir():
+                try:
+                    if os.readlink(fd) == "/dev/dri/renderD128":
+                        return True
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return False
+
+
+def verify_vulkan():
+    result = subprocess.run(
+        ["vulkaninfo", "--summary"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "DISPLAY": ""},
+    )
+    if result.returncode != 0 or "RADV" not in result.stdout or "AMD Radeon" not in result.stdout:
+        raise RuntimeError(f"Vulkan RADV GPU is unavailable:\n{result.stdout}\n{result.stderr}")
+
+
+def sample_wav():
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        frames = b"".join(
+            struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 16000)))
+            for i in range(16000)
+        )
+        wav.writeframes(frames)
+    return buffer.getvalue()
+
+
+def post(path, body, content_type, timeout=180):
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{PORT}{path}",
+        data=body,
+        headers={"Content-Type": content_type},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def post_json(path, payload):
+    status, body = post(path, json.dumps(payload).encode(), "application/json")
+    if status != 200:
+        raise RuntimeError(f"{path} returned HTTP {status}: {body[:1000]!r}")
+    return body
+
+
+def post_multipart(path, fields, filename, content):
+    boundary = "----amp" + uuid.uuid4().hex
+    chunks = []
+    for key, value in fields.items():
+        chunks.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+        )
+    chunks.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: audio/wav\r\n\r\n'.encode()
+        + content
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode())
+    status, body = post(
+        path,
+        b"".join(chunks),
+        f"multipart/form-data; boundary={boundary}",
+    )
+    if status != 200:
+        raise RuntimeError(f"{path} returned HTTP {status}: {body[:1000]!r}")
+    return body
+
+
+def warmup_all():
+    wav = sample_wav()
+    answers = json.loads(post_json("/v1/systemone", {
+        "model": "julia-1",
+        "state": "I was charged twice and nobody replied.",
+        "questions": {
+            "route": {
+                "type": "choice",
+                "instructions": "Which team should handle this?",
+                "criteria": {"billing": "payments and refunds", "technical": "bugs"},
+            }
+        },
+    }))
+    if not answers.get("answers"):
+        raise RuntimeError("julia-1 warmup returned an invalid response")
+
+    answers = json.loads(post_json("/v1/systemone", {
+        "model": "d1-omni-600m",
+        "state": "Audio clip.",
+        "files": ["data:audio/wav;base64," + base64.b64encode(wav).decode()],
+        "questions": {
+            "speech": {
+                "type": "noul",
+                "instructions": "Does this audio contain speech?",
+            }
+        },
+    }))
+    if not answers.get("answers"):
+        raise RuntimeError("d1-omni-600m warmup returned an invalid response")
+
+    transcript = json.loads(post_multipart(
+        "/v1/audio/transcriptions",
+        {"model": "qwen3-asr-0.6b", "max_tokens": "16"},
+        "warmup.wav",
+        wav,
+    ))
+    if transcript.get("type") != "transcript.text.done":
+        raise RuntimeError("qwen3-asr-0.6b warmup returned an invalid response")
+
+    speech = post_json("/v1/audio/speech", {
+        "model": "qwen3-tts-0.6b",
+        "input": "Hello.",
+        "seed": 42,
+        "n_predict": 32,
+    })
+    if speech[:4] != b"RIFF":
+        raise RuntimeError("qwen3-tts-0.6b warmup did not return WAV audio")
+
+
+def main(_payload):
+    os.umask(0o077)
+    if not re.fullmatch(r"[0-9a-f]{64}", LLAMA_SHA256):
+        raise ValueError("Invalid llama.cpp checksum")
+
+    run("apt-get", "update", "-qq")
+    run(
+        "apt-get",
+        "install",
+        "-y",
+        "--no-install-recommends",
+        "ca-certificates",
+        "libgomp1",
+        "libssl3t64",
+        "libvulkan1",
+        "libzstd1",
+        "mesa-vulkan-drivers",
+        "vulkan-tools",
+    )
+    verify_vulkan()
+
+    try:
+        account = pwd.getpwnam("llama")
+    except KeyError:
+        run(
+            "useradd",
+            "--system",
+            "--user-group",
+            "--home-dir",
+            "/var/lib/llama-cpp",
+            "--shell",
+            "/usr/sbin/nologin",
+            "llama",
+        )
+        account = pwd.getpwnam("llama")
+    home = Path("/var/lib/llama-cpp")
+    home.mkdir(mode=0o700, exist_ok=True)
+    home.chmod(0o700)
+    os.chown(home, account.pw_uid, account.pw_gid)
+
+    install_llama()
+    install_model()
+    write(PRESET_PATH, models_preset())
+    Path(PRESET_PATH).parent.chmod(0o755)
+    write(f"/etc/systemd/system/{SERVICE}", service_unit())
+
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", SERVICE)
+    run("systemctl", "restart", SERVICE)
+    for _ in range(300):
+        statuses = router_status()
+        if all(statuses.get(model) == "loaded" for model in ROUTER_MODELS):
+            break
+        time.sleep(1)
+    else:
+        logs = subprocess.run(
+            ["journalctl", "-u", SERVICE, "-n", "120", "--no-pager"],
+            capture_output=True,
+            text=True,
+        ).stdout
+        raise RuntimeError(f"llama-server router did not become ready:\n{logs}")
+    run("systemctl", "is-active", "--quiet", SERVICE)
+    warmup_all()
+    statuses = router_status()
+    if not all(statuses.get(model) == "loaded" for model in ROUTER_MODELS):
+        raise RuntimeError(f"models did not stay loaded: {statuses}")
+    if not render_node_open():
+        raise RuntimeError("llama-server did not open the Vulkan render node")
+
+
+if __name__ == "__main__":
+    main(json.load(sys.stdin))

@@ -50,3 +50,9 @@ test("existing LXCs retain their provider defaults when limits are omitted", asy
   assert.deepEqual(cpu, { cores: 1 });
   assert.deepEqual(memory, { dedicated: 512 });
 });
+
+test("LXC device passthroughs are forwarded to the container", async () => {
+  const passthroughs = [{ path: "/dev/dri/renderD128", mode: "0666" }];
+  const machine = new ProxmoxMachine("gpu", { ...base, devicePassthroughs: passthroughs });
+  assert.deepEqual(await machine.machine.devicePassthroughs.promise(), passthroughs);
+});
