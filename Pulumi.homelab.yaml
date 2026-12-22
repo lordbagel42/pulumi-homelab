@@ -33,3 +33,6 @@ config:
   llama-cpp:enabled: "true"
   llama-cpp:towerHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGy+YHaYIVx5WILXGLEi+KB3NgHWRLNpPmta1p+E+zln root@tower
   llama-cpp:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPVgUK7o3052fVZFkn9Nfpk/oIkOt6n7GaziKFiRNiRL root@llama-cpp
+  toolbox:enabled: "true"
+  toolbox:ownerEmail: raygenrrupe@gmail.com
+  toolbox:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEBLFCwZ6ll++6tqwZ8+7oE7D/GJLs6OS+KveLP+y3Jk root@toolbox
