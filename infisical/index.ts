@@ -13,11 +13,12 @@ export interface InfisicalConfig {
 export function managedSecret(
     secretName: string,
     config: InfisicalConfig,
+    generateCmd = `openssl rand -hex 32`,
 ): pulumi.Output<string> {
     return _getOrCreateSecret(
         secretName,
         config,
-        `openssl rand -hex 32`,
+        generateCmd,
         `infisical-secret-${secretName}`,
     );
 }

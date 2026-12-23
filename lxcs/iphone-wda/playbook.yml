@@ -1,0 +1,299 @@
+- name: Provision the iPhone WebDriverAgent launcher
+  hosts: all
+  become: yes
+  vars:
+    uv_version: "0.13.9"
+    pymobiledevice3_version: "11.63.1"
+    # Node 24 for the screen relay (relay/relay.ts needs Node >= 23.6; Debian 13 ships 20).
+    node_version: "24.22.3"
+    node_sha256: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+    pnpm_version: "10.34.9"
+    toolkit_dir: /opt/iphone-wda
+  tasks:
+    - name: Install packages
+      apt:
+        name: [usbmuxd, inotify-tools, ca-certificates, curl, python3, xz-utils, ffmpeg]
+        state: present
+        update_cache: yes
+        install_recommends: no
+
+    - name: Install uv
+      shell: |
+        set -eu
+        curl -LsSf https://astral.sh/uv/{{ uv_version }}/install.sh \
+          | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+      args:
+        executable: /bin/bash
+        creates: /usr/local/bin/uv
+
+    - name: Download Node
+      get_url:
+        url: "https://nodejs.org/dist/v{{ node_version }}/node-v{{ node_version }}-linux-x64.tar.xz"
+        dest: "/opt/node-v{{ node_version }}.tar.xz"
+        checksum: "sha256:{{ node_sha256 }}"
+        mode: "0644"
+
+    - name: Unpack Node
+      unarchive:
+        src: "/opt/node-v{{ node_version }}.tar.xz"
+        dest: /opt
+        remote_src: yes
+        creates: "/opt/node-v{{ node_version }}-linux-x64/bin/node"
+
+    - name: Link Node into /usr/local/bin
+      file:
+        src: "/opt/node-v{{ node_version }}-linux-x64/bin/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        state: link
+        force: yes
+      loop: [node, npm, npx]
+
+    - name: Install pnpm
+      command: /usr/local/bin/npm install -g --prefix /usr/local pnpm@{{ pnpm_version }}
+      args:
+        creates: /usr/local/bin/pnpm
+
+    - name: Install pymobiledevice3 for every user
+      command: >-
+        /usr/local/bin/uv tool install --force --python 3.13
+        pymobiledevice3=={{ pymobiledevice3_version }}
+      environment:
+        UV_TOOL_DIR: /opt/uv/tools
+        UV_TOOL_BIN_DIR: /usr/local/bin
+        UV_PYTHON_INSTALL_DIR: /opt/uv/python
+      args:
+        creates: "/opt/uv/tools/pymobiledevice3/.installed-{{ pymobiledevice3_version }}"
+      register: pmd3
+
+    - name: Mark the installed pymobiledevice3 version
+      copy:
+        content: ""
+        dest: "/opt/uv/tools/pymobiledevice3/.installed-{{ pymobiledevice3_version }}"
+        mode: "0644"
+      when: pmd3.changed
+
+    - name: Create the WDA supervisor user
+      user:
+        name: iphone-wda
+        system: yes
+        home: /var/lib/iphone-wda
+        shell: /usr/sbin/nologin
+
+    - name: Create the toolkit directory (copy the iphone-wda toolkit here; see README)
+      file:
+        path: "{{ toolkit_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Restart usbmuxd when USB device nodes change
+      copy:
+        dest: /usr/local/sbin/usbmuxd-rescan
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # libusb here gets no udev hotplug events (there is no udevd in the container), so
+          # usbmuxd never sees a phone that reconnects. Restart it once /dev/bus/usb settles;
+          # ATTRIB catches the host's udev handing a new node to this container's root.
+          inotifywait -m -r -q -e create,delete,attrib --format x /dev/bus/usb | while read -r _; do
+            while read -r -t 2 _; do :; done
+            systemctl restart usbmuxd
+          done
+
+    - name: Create the usbmuxd drop-in directory
+      file:
+        path: /etc/systemd/system/usbmuxd.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Run usbmuxd as an always-on root service
+      copy:
+        dest: /etc/systemd/system/usbmuxd.service.d/override.conf
+        mode: "0644"
+        content: |
+          # Debian starts usbmuxd from a udev rule as user usbmux and exits with the last
+          # device. There is no udev here, and the host gives Apple USB nodes to root.
+          [Service]
+          ExecStart=
+          ExecStart=/usr/sbin/usbmuxd --foreground
+          Restart=always
+          RestartSec=2
+      notify: restart usbmuxd
+
+    - name: Install units
+      register: units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: usbmuxd-rescan.service
+          content: |
+            [Unit]
+            Description=Restart usbmuxd when USB devices change
+            Wants=usbmuxd.service
+            After=usbmuxd.service
+
+            [Service]
+            ExecStart=/usr/local/sbin/usbmuxd-rescan
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: pmd3-tunneld.service
+          content: |
+            [Unit]
+            Description=pymobiledevice3 tunneld (iOS 17+ tunnels to the iPhone)
+            Wants=network-online.target usbmuxd.service
+            After=network-online.target usbmuxd.service
+
+            [Service]
+            ExecStart=/usr/local/bin/pymobiledevice3 remote tunneld
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: iphone-wda.service
+          content: |
+            [Unit]
+            Description=Keep WebDriverAgent running on the iPhone (iphone.py up)
+            Wants=pmd3-tunneld.service
+            After=pmd3-tunneld.service
+
+            [Service]
+            User=iphone-wda
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            Environment=IPHONE_WDA_HOME=/var/lib/iphone-wda
+            # Serve WDA on this container's port 8100, wherever the phone's IP is.
+            Environment=WDA_LISTEN=8100
+            # Same for WDA's MJPEG screen stream, which serve's live view relays.
+            Environment=WDA_MJPEG_LISTEN=9100
+            WorkingDirectory=/var/lib/iphone-wda
+            ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py up
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: iphone-api.service
+          content: |
+            [Unit]
+            Description=Token-protected iPhone API for agents (iphone.py serve)
+            Wants=iphone-wda.service
+            After=iphone-wda.service
+            # Pulumi writes the token after provisioning (lxcs/iphone-wda/index.ts).
+            ConditionPathExists=/etc/iphone-wda/api.env
+
+            [Service]
+            User=iphone-wda
+            # Root-only (0600); systemd reads it before dropping to iphone-wda.
+            EnvironmentFile=/etc/iphone-wda/api.env
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            Environment=IPHONE_WDA_HOME=/var/lib/iphone-wda
+            Environment=IPHONE_PUBLIC_URL=https://iphone.bagelindustries.com
+            Environment=WDA_URL=http://127.0.0.1:8100
+            WorkingDirectory=/var/lib/iphone-wda
+            # LAN-wide, not loopback: Traefik (LXC 203) proxies iphone.bagelindustries.com here.
+            ExecStart=/usr/local/bin/uv run --quiet --script {{ toolkit_dir }}/host/iphone.py serve --host 0.0.0.0 --port 8200
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: iphone-relay.service
+          content: |
+            [Unit]
+            Description=screen-relay engine: H.264 view and input for the iPhone (relay/relay.ts)
+            Wants=iphone-api.service
+            After=iphone-api.service
+            ConditionPathExists=/etc/iphone-wda/api.env
+
+            [Service]
+            User=iphone-wda
+            EnvironmentFile=/etc/iphone-wda/api.env
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            Environment=IPHONE_API=http://127.0.0.1:8200
+            Environment=RELAY_MJPEG_URL=http://127.0.0.1:9100
+            Environment=RELAY_PORT=8300
+            # Dependencies: `pnpm install --frozen-lockfile` in this directory after deploying the toolkit.
+            WorkingDirectory={{ toolkit_dir }}/relay
+            ExecStart=/usr/local/bin/node relay.ts
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+        - name: iphone-wda-resign.service
+          content: |
+            [Unit]
+            Description=Re-sign and reinstall WebDriverAgent (free Apple Account profiles last 7 days)
+            Wants=usbmuxd.service
+            After=usbmuxd.service
+
+            [Service]
+            Type=oneshot
+            Environment=HOME=/root
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            StateDirectory=iphone-wda-resign
+            # Skip while the last successful re-sign is under 6 days (8640 minutes) old.
+            ExecCondition=/bin/sh -c '[ -z "$(find /var/lib/iphone-wda-resign/last-success -mmin -8640 2>/dev/null)" ]'
+            ExecStart=/usr/local/sbin/iphone-wda-resign
+        - name: iphone-wda-resign.timer
+          content: |
+            [Unit]
+            Description=Check every 6 hours whether WebDriverAgent needs re-signing
+
+            [Timer]
+            OnBootSec=10min
+            OnCalendar=*-*-* 00/6:00:00
+            RandomizedDelaySec=10min
+
+            [Install]
+            WantedBy=timers.target
+      notify: reload systemd
+
+    - name: Install the re-sign script
+      copy:
+        dest: /usr/local/sbin/iphone-wda-resign
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          plumesign={{ toolkit_dir }}/dist/plumesign
+          if ! "$plumesign" account list 2>&1 </dev/null | grep -q "(selected)"; then
+            echo "plumesign has no Apple Account login; as root run: $plumesign account login -u <email>" >&2
+            exit 1
+          fi
+          {{ toolkit_dir }}/host/install-wda.sh </dev/null
+          # ScreenStream (H.264 screen broadcast for the relay); its profile expires with WDA's.
+          if [ -f {{ toolkit_dir }}/dist/ScreenStream.ipa ]; then
+            {{ toolkit_dir }}/host/install-wda.sh {{ toolkit_dir }}/dist/ScreenStream.ipa dev.raygen.ScreenStream </dev/null
+          fi
+          touch /var/lib/iphone-wda-resign/last-success
+
+    - name: Enable and start services
+      systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+        daemon_reload: yes
+      # usbmuxd has no [Install]; the units below pull it in with Wants=.
+      loop: [usbmuxd-rescan, pmd3-tunneld, iphone-wda, iphone-api, iphone-relay, iphone-wda-resign.timer]
+
+    - name: Restart the WDA supervisor when its unit changed
+      systemd:
+        name: iphone-wda
+        state: restarted
+        daemon_reload: yes
+      when: units.results | selectattr('item.name', 'equalto', 'iphone-wda.service') | map(attribute='changed') | first
+
+  handlers:
+    - name: reload systemd
+      systemd:
+        daemon_reload: yes
+    - name: restart usbmuxd
+      systemd:
+        name: usbmuxd
+        state: restarted
+        daemon_reload: yes

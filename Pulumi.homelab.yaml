@@ -40,3 +40,4 @@ config:
   sure:jevEnabled: "true"
   amp-orbs:enabled: "true"
   amp-orbs:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDGaGlgrp9i5hwOx3WvbgSzv/gHXcQtappIekbacxP+y
+  iphone-wda:enabled: "true"
