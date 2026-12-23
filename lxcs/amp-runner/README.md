@@ -6,7 +6,7 @@ removed `sandbox-next` LXC 232 and its Claude/MCP gateway services.
 ## Capacity and limits
 
 - **3 CPU cores**, hard quota **3**, CPU weight **25** (normal cgroup v2 weight is 100).
-- **12 GiB RAM**, **no swap**, **96 GiB disk** on `local-lvm`.
+- **12 GiB RAM**, **no swap**, **192 GiB disk** on `local-lvm`.
 - Amp and its subprocesses: memory reclaim above **10 GiB**, hard **11 GiB**
   limit, **2,048 tasks**, nice **10**, low-priority disk I/O.
 - Starts on boot; Pulumi protects the container from accidental deletion.
@@ -60,7 +60,11 @@ without approval to change access and secret scope.
 Choose **homelab-amp** in Amp's runner picker. The initial directory is
 `/home/amp/workspaces`. Clone repositories beneath it; Git checkouts and worktrees
 are discovered automatically. Terminal access and Amp-hosted environment
-variable injection are enabled.
+variable injection are enabled. `--remote-control-portals` enables Amp's native
+Portal tab; previews use Amp authentication, not the retired custom PIN gateway.
+Use `amp orb services ensure` for declared services or `amp orb portal <port>`
+for an existing listener. Runner portals cannot be made public; keep `--share`
+absent unless workspace access is explicitly wanted.
 
 Sharing changes take effect when the runner starts; changing `--share` in the
 unit does not affect an already-running process. The playbook reloads systemd
