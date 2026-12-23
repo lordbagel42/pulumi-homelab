@@ -46,9 +46,9 @@ export function register(ctx: ServiceContext): void {
                     .replace(/__PG_PASSWORD__/g,        pgPass)
                     .replace("__ADMIN_USERNAME__",       "admin")
                     .replace("__ADMIN_PASSWORD__",       adminPass)
-                    .replace("__R2_ACCOUNT_ID__",        accountId)
-                    .replace("__R2_ACCESS_KEY_ID__",     keyId)
-                    .replace("__R2_SECRET_ACCESS_KEY__", secret)
+                    .replace(/__R2_ACCOUNT_ID__/g,        accountId)
+                    .replace(/__R2_ACCESS_KEY_ID__/g,     keyId)
+                    .replace(/__R2_SECRET_ACCESS_KEY__/g, secret)
                     .replace("__R2_PUBLIC_DOMAIN__",     domain)
         ),
     }, jobOpts);
