@@ -1,26 +1,28 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import * as jsyaml from "js-yaml";
 import * as pulumi from "@pulumi/pulumi";
 import * as command from "@pulumi/command";
 import * as consul from "@pulumi/consul";
 import { ProxmoxMachine } from "../../framework/proxmox-machine";
 import { tunnelHostname } from "../../framework/cloudflare-dns";
 import { ip, ServiceContext } from "../../framework";
-import { lxcPassword, readSecret } from "../../infisical";
+import { lxcPassword } from "../../infisical";
 import { CLOUDFLARED_IP, TRAEFIK_IP } from "../hashistack";
 
 export const name = "toolbox";
 export const dependencies = ["consul-setup", "traefik-setup"];
 
-interface App {
-    port: number;
-    host?: string;
-    access?: boolean;
-    env?: Record<string, string>;
-    secrets?: Record<string, string>;
-}
+// The apps with a public address. ServerOS deploys them, and their compose.yaml
+// files publish these ports; see README.md.
+const apps: Record<string, { port: number; host: string; access?: boolean }> = {
+    // Observe has no login of its own.
+    "atom-observe": { port: 3001, host: "observe.raygen.dev", access: true },
+    "atom-otel": { port: 3002, host: "otel.raygen.dev" },
+    "atom-home": { port: 3003, host: "atom-home.raygen.dev" },
+    "atom-observe-mcp": { port: 3004, host: "observe-mcp.raygen.dev" },
+    "vercel-feedback": { port: 3008, host: "vercel-feedback.raygen.dev" },
+};
 
 export function register(ctx: ServiceContext): void {
     const config = new pulumi.Config(name);
@@ -28,9 +30,6 @@ export function register(ctx: ServiceContext): void {
     if (!ctx.cloudflareProvider || !ctx.consulProvider)
         throw new Error("toolbox routing requires Cloudflare and Consul");
     const secrets = { ...ctx.infisicalConfig, secretPath: "/toolbox" };
-    const apps = jsyaml.load(
-        fs.readFileSync(path.join(__dirname, "apps.yaml"), "utf8"),
-    ) as Record<string, App>;
 
     const address = ip(224);
     const machine = new ProxmoxMachine(name, {
@@ -40,10 +39,11 @@ export function register(ctx: ServiceContext): void {
         ip: address,
         cpu: 2,
         cpuLimit: 2,
-        memory: 2048,
+        // ServerOS builds the apps here too.
+        memory: 4096,
         swap: 512,
         disk: 24,
-        // Debian 13 systemd needs mount namespaces for its services.
+        // Debian 13 systemd and Docker need mount namespaces.
         nesting: true,
         tags: ["toolbox"],
         sshKeys: [ctx.sshKey],
@@ -55,17 +55,6 @@ export function register(ctx: ServiceContext): void {
     const hostKey = config.get("sshHostKey");
     if (!hostKey) return;
 
-    const environments = pulumi.all(
-        Object.fromEntries(Object.entries(apps).map(([app, { env, secrets: names }]) => [
-            app,
-            pulumi.all({
-                ...env,
-                ...Object.fromEntries(Object.entries(names ?? {}).map(
-                    ([variable, secret]) => [variable, readSecret(secret, secrets)],
-                )),
-            }),
-        ])),
-    );
     const provisioner = fs.readFileSync(path.join(__dirname, "provision.py"), "utf8");
     const install = `set -eu
 if ! command -v python3 >/dev/null 2>&1; then
@@ -85,30 +74,13 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
         },
         create: install,
         update: install,
-        stdin: environments.apply((env) => JSON.stringify({
-            provisioner,
-            traefik: TRAEFIK_IP,
-            apps: Object.fromEntries(Object.entries(apps).map(([app, { port, host }]) => [app, {
-                port,
-                env: {
-                    ...env[app],
-                    PORT: String(port),
-                    NODE_ENV: "production",
-                    // The names .amp/box.yaml apps read; see deploy.mjs.
-                    AMP_DEPLOYMENT_NAME: app,
-                    AMP_DEPLOYMENT_URL: host ? `https://${host}/` : `http://${address}:${port}/`,
-                    AMP_DEPLOYMENT_DATA_DIRECTORY: `/var/lib/toolbox/${app}/data`,
-                },
-            }])),
-        })),
+        stdin: JSON.stringify({ provisioner, traefik: TRAEFIK_IP }),
         triggers: [crypto.createHash("sha256").update(provisioner).digest("hex")],
-        logging: "none",
         addPreviousOutputInEnv: false,
     }, {
         parent: machine,
         protect: false,
         dependsOn: [machine.machine],
-        additionalSecretOutputs: ["stdout", "stderr"],
         customTimeouts: { create: "15m", update: "15m" },
     });
 
@@ -119,7 +91,6 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
     }, { provider, dependsOn: [provision] });
 
     for (const [app, { port, host, access }] of Object.entries(apps)) {
-        if (!host) continue;
         const dns = tunnelHostname(app, {
             domain: host,
             zone: "raygen.dev",
