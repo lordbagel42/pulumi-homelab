@@ -378,13 +378,16 @@
     # text and exit 1 after ~140ms, so the Nomad server has never actually run
     # under systemd here. oracle-setup.sh gets this right, which is why the
     # oracle client works.
+    # Debian containers do not order networking.service before
+    # network-online.target, so name it too. Without it Consul starts before the
+    # address exists and fails to bind.
     - name: Setup systemd services
       copy:
         dest: "/etc/systemd/system/{{ item }}.service"
         content: |
           [Unit]
           Description={{ item }}
-          After=network-online.target
+          After=network-online.target networking.service
           Wants=network-online.target
           [Service]
           ExecStart={{ agent_exec_start[item] }}
@@ -402,7 +405,7 @@
         content: |
           [Unit]
           Description=traefik
-          After=network-online.target
+          After=network-online.target networking.service
           Wants=network-online.target
           [Service]
           ExecStart=/usr/local/bin/traefik --configFile=/etc/traefik/traefik.yml
