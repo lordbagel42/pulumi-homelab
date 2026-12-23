@@ -1,61 +1,57 @@
 # Toolbox
 
 LXC **224** on optiplex, `192.168.0.224`: small always-on apps that ran on the
-Amp Box `raygen/toolbox` until December 22, 2026. [apps.yaml](apps.yaml) lists
-them with their ports, hostnames and secrets.
+Amp Box `raygen/toolbox` until December 22, 2026. ServerOS builds and runs them
+in Docker from GitHub, as the machine
+[toolbox](https://cloud.serveros.com/raygen-rupe/machines/325537).
 
-| App | Address | Data in `/var/lib/toolbox/<app>/data` |
-| --- | --- | --- |
-| `atom-observe` | https://observe.raygen.dev (Cloudflare Access) | `telemetry.sqlite`, 30 days, several GB |
-| `atom-otel` | https://otel.raygen.dev (bearer token) | none |
-| `atom-observe-mcp` | https://observe-mcp.raygen.dev/mcp (bearer token) | none |
-| `atom-home` | https://atom-home.raygen.dev (Atom sign-in) | `home.db` |
-| `vercel-feedback` | https://vercel-feedback.raygen.dev (Amp sign-in, tokens) | `feedback.sqlite` |
-| `daytona-orbs`, `colab-orbs`, `archil-orbs` | none; they dial out to Amp | colab: SSH key and sessions |
+| ServerOS app | Compose file | Addresses | Volume |
+| --- | --- | --- | --- |
+| `atom-observe` | `observe/compose.yaml` in atom | https://observe.raygen.dev (Cloudflare Access), https://otel.raygen.dev and https://observe-mcp.raygen.dev/mcp (bearer tokens) | `serveros-atom-observe_data`, 30 days of telemetry, several GB |
+| `atom-home` | `compose.yaml` in atom-home | https://atom-home.raygen.dev (Atom sign-in) | `serveros-atom-home_data` |
+| `vercel-feedback` | `feedback/compose.yaml` in b | https://vercel-feedback.raygen.dev (Amp sign-in, tokens) | `serveros-vercel-feedback_data` |
+| `orb-things` | `compose.yaml` in orb-things | none; the controllers dial out to Amp | `serveros-orb-things_colab`, the SSH key and sessions |
 
-nftables lets only Traefik reach the app ports. Observe has no login of its own,
-so its route also accepts only cloudflared, behind Access. The nightly
+Until ServerOS can read the private repository orb-things, its three controllers
+run as the systemd units `toolbox-daytona-orbs`, `toolbox-colab-orbs` and
+`toolbox-archil-orbs`. Run one controller per orb provider token: stop a unit
+before its replacement starts.
+
+This module makes the container, Docker, the firewall and the public routes.
+nftables lets only Traefik reach the published ports. Observe has no login of its
+own, so its route also accepts only cloudflared, behind Access. The nightly
 Proxmox backup covers the container.
 
-## Deploy an app
+## Deploy or change an app
 
-```sh
-node lxcs/toolbox/deploy.mjs <app> [branch or commit]
-```
+Deploy, roll back and read logs in ServerOS. Deploy without a domain or a free
+address: with one, ServerOS installs Caddy, and Traefik already does the routing.
 
-Run it from a checkout with `pnpm install` done, on the LAN or NetBird, with
-`~/.ssh/proxmox-pulumi` (or `TOOLBOX_SSH_KEY`). It builds what the app's
-`.amp/box.yaml` says, ships it to `/srv/toolbox/<app>/releases`, and goes back to
-the previous release if the port doesn't open within a minute. Apps still get
-the `AMP_DEPLOYMENT_*` variables they had on the Box. Run one controller per orb
-provider token: stop any other copy first.
+Secrets are in Infisical (`prod`, `/toolbox`), under the names each
+`compose.yaml` uses. After you change one there, change it in the app's ServerOS
+settings too, which deploys the app again.
 
-```sh
-ssh root@192.168.0.224 systemctl status 'toolbox-*'
-ssh root@192.168.0.224 journalctl -u toolbox-atom-home -n 100
-```
+Don't remove an app's containers by hand. ServerOS copies the data out of the
+running containers before each deploy, and the deploy fails without them.
 
-## Change a secret, route or app
+## Change the container or a route
 
-Secrets are in Infisical (`prod`, `/toolbox`). Edit those or `apps.yaml`, then
-apply only this module. **Do not run a whole-stack update for it:** `main` doesn't
-have every live service, so Pulumi would try to delete the others. `HOSTED=true`
-matches the provider settings CI saved.
+Apply only this module, with an explicit `--target` for each resource.
+`HOSTED=true` matches the provider settings CI saved.
 
 ```sh
 export HOSTED=true
 bash lxcs/artifacts/fetch-bundle.sh
-pulumi preview --stack homelab --json | jq -r '.steps[].urn' | grep -E 'toolbox|<app>'
+pulumi preview --stack homelab --json | jq -r '.steps[].urn' | grep toolbox
 pulumi preview --stack homelab --target '<urn>' ...
 ```
 
-Pulumi reads a secret once. After changing one, also pass
-`--replace` and `--target` for its `read-secret-<NAME>`, and target
-`toolbox-provision`, which rewrites the env file and restarts the app.
+Changing the container's memory restarts it.
 
 ## Create it again
 
 With `toolbox:sshHostKey` unset, target the component, the container and
 `lxc-password-toolbox`. Read the host key with
 `pct exec 224 -- cat /etc/ssh/ssh_host_ed25519_key.pub` on optiplex, set it, then
-target the rest. Restore the data directories before deploying the apps.
+target the rest. Connect the machine to ServerOS, deploy the apps and restore
+their volumes.

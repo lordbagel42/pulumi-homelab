@@ -1,21 +1,10 @@
-"""Prepares the toolbox LXC for its apps; secrets arrive only over stdin.
+"""Prepares the toolbox LXC for the apps that ServerOS builds and runs in Docker."""
 
-deploy.mjs ships the apps themselves and writes their systemd units.
-"""
-
-import hashlib
 import json
 import os
-import pwd
 import subprocess
-import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
-
-# The Node the apps ran on before, and that native addons are built for.
-NODE = "v26.15.1"
-NODE_SHA256 = "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
 
 
 def run(*args):
@@ -36,42 +25,48 @@ def write(path, content, mode=0o644):
     return True
 
 
-def install_node():
-    node = Path("/usr/local/bin/node")
-    if node.exists():
-        version = subprocess.run([node, "--version"], capture_output=True, text=True)
-        if version.stdout.strip() == NODE:
-            return
-    name = f"node-{NODE}-linux-x64"
-    with tempfile.TemporaryDirectory() as folder:
-        archive = Path(folder) / "node.tar.xz"
-        urllib.request.urlretrieve(f"https://nodejs.org/dist/{NODE}/{name}.tar.xz", archive)
-        with archive.open("rb") as file:
-            if hashlib.file_digest(file, "sha256").hexdigest() != NODE_SHA256:
-                raise ValueError("Node checksum mismatch")
-        with tarfile.open(archive) as package:
-            package.extractall(folder, filter="data")
-        run("cp", "-a", f"{folder}/{name}/.", "/usr/local/")
-    run("chown", "-R", "root:root", "/usr/local")
-
-
-def quote(value):
-    # systemd reads everything up to the next single quote literally.
-    if "'" in value or "\0" in value:
-        raise ValueError("Environment values can't contain single quotes")
-    return f"'{value}'"
-
-
 def main(payload):
     os.umask(0o022)
     os.environ["DEBIAN_FRONTEND"] = "noninteractive"
+
+    # Docker publishes ports by forwarding them, so the forward chain guards the
+    # apps. Only Traefik may reach them: Observe has no login of its own. Replace
+    # only this table, because a full flush would remove Docker's rules too.
+    write(
+        "/etc/nftables.conf",
+        f"""#!/usr/sbin/nft -f
+table inet toolbox
+delete table inet toolbox
+table inet toolbox {{
+	chain forward {{
+		type filter hook forward priority filter - 1; policy accept;
+		ct state established,related accept
+		iifname "veth0" ip saddr {payload["traefik"]} accept
+		iifname "veth0" drop
+	}}
+	chain input {{
+		type filter hook input priority filter; policy accept;
+		iif lo accept
+		iifname "veth0" ip saddr {payload["traefik"]} accept
+		iifname "veth0" tcp dport 3001-3008 drop
+	}}
+}}
+""",
+    )
     run("apt-get", "update", "-qq")
-    # Node needs libatomic1; colab-orbs runs ssh, ssh-keygen, flock and the system Python.
+    run("apt-get", "install", "-y", "--no-install-recommends", "nftables")
+    run("systemctl", "enable", "nftables")
+    run("nft", "-f", "/etc/nftables.conf")
+
+    write(
+        "/etc/docker/daemon.json",
+        json.dumps({"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}) + "\n",
+    )
     run(
         "apt-get", "install", "-y", "--no-install-recommends",
-        "ca-certificates", "curl", "git", "libatomic1", "nftables", "openssh-client", "sqlite3", "xz-utils", "zstd",
+        "ca-certificates", "curl", "docker-buildx", "docker-cli", "docker-compose", "docker.io", "git",
     )
-    install_node()
+    run("systemctl", "enable", "--now", "docker")
 
     write(
         "/etc/ssh/sshd_config.d/10-toolbox.conf",
@@ -85,42 +80,3 @@ def main(payload):
         "[Journal]\nStorage=persistent\nSystemMaxUse=512M\nMaxRetentionSec=30day\n",
     ):
         run("systemctl", "restart", "systemd-journald")
-
-    # The apps listen on every address and some have no login, so only Traefik
-    # may reach them.
-    ports = ", ".join(str(app["port"]) for app in payload["apps"].values())
-    write(
-        "/etc/nftables.conf",
-        f"""#!/usr/sbin/nft -f
-flush ruleset
-table inet filter {{
-	chain input {{
-		type filter hook input priority filter; policy accept;
-		iif lo accept
-		ip saddr {payload["traefik"]} tcp dport {{ {ports} }} accept
-		tcp dport {{ {ports} }} drop
-	}}
-}}
-""",
-    )
-    run("systemctl", "enable", "nftables")
-    run("systemctl", "restart", "nftables")
-
-    Path("/etc/toolbox").mkdir(mode=0o700, exist_ok=True)
-    for name, app in payload["apps"].items():
-        user = f"tb-{name}"
-        home = Path("/var/lib/toolbox") / name
-        try:
-            pwd.getpwnam(user)
-        except KeyError:
-            run("useradd", "--system", "--home-dir", str(home), "--shell", "/usr/sbin/nologin", user)
-        home.parent.mkdir(exist_ok=True)
-        for folder in (home, home / "data"):
-            folder.mkdir(exist_ok=True)
-            os.chmod(folder, 0o700)
-            run("chown", f"{user}:{user}", str(folder))
-        env = "".join(f"{key}={quote(value)}\n" for key, value in sorted(app["env"].items()))
-        if write(f"/etc/toolbox/{name}.env", env, 0o600):
-            unit = Path(f"/etc/systemd/system/toolbox-{name}.service")
-            if unit.exists():
-                run("systemctl", "try-restart", unit.name)
