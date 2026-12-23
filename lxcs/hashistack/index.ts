@@ -251,8 +251,7 @@ $SSH "$HOST" "systemctl enable --now cloudflared && systemctl restart cloudflare
     // Re-declared here so they are adopted rather than torn down — they are two
     // live external routes.
     //
-    // NOTE: both are unauthenticated admin UIs. They carry no `protected` flag
-    // today, matching how they were registered before; see the note in
+    // NOTE: the Nomad UI is an unauthenticated admin UI; see the note in
     // docs/external-routing.md.
     registerUiRoute(consulProvider, consulProvision, {
         service: "consul-ui",
@@ -260,6 +259,7 @@ $SSH "$HOST" "systemctl enable --now cloudflared && systemctl restart cloudflare
         address: CONSUL_IP_CONST,
         port: 8500,
         domain: "consul.bagelindustries.com",
+        protected: true,
     });
 
     registerUiRoute(consulProvider, consulProvision, {
@@ -283,6 +283,8 @@ interface UiRoute {
     address: string;
     port: number;
     domain: string;
+    /** Require an Authentik login. */
+    protected?: boolean;
 }
 
 function registerUiRoute(provider: consul.Provider, dependsOn: pulumi.Resource, r: UiRoute): void {
@@ -301,6 +303,7 @@ function registerUiRoute(provider: consul.Provider, dependsOn: pulumi.Resource, 
             `traefik.http.routers.${r.service}.rule=Host(\`${r.domain}\`)`,
             `traefik.http.routers.${r.service}.entrypoints=web`,
             `traefik.http.services.${r.service}.loadbalancer.server.port=${r.port}`,
+            ...(r.protected ? [`traefik.http.routers.${r.service}.middlewares=authentik@consulcatalog`] : []),
         ],
     }, { provider, dependsOn: [node] });
 }

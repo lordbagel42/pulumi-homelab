@@ -120,18 +120,16 @@ takes effect if the tunnel is ever switched to local management.
 | `lookout.raygen.dev`          | homelab | `lookout` job                    |
 | `bambuapi.raygen.dev`         | homelab | `bambu-api` job                  |
 | `hellonomad.raygen.dev`       | homelab | `hello-world` job (smoke test)   |
-| `consul.bagelindustries.com`  | homelab | Consul UI (201:8500) — **open**  |
+| `consul.bagelindustries.com`  | homelab | Consul UI (201:8500) — Authentik-protected |
 | `nomad.bagelindustries.com`   | homelab | Nomad UI (202:4646) — **open**   |
 | `panel.bagelindustries.com`   | oracle  | `oracle-pelican` job             |
 | `homeassistant.bagelindustries.com` | homelab | Home Assistant (200:8123) — **unmanaged host** |
 | `proxmox.raygen.dev` | homelab | optiplex (HTTPS 8006) — **Cloudflare Access** |
 
-> **The two cluster UIs are unauthenticated.** Anyone who reaches
-> `consul.` or `nomad.` gets a full admin interface — the Nomad UI can submit
-> jobs. They were registered that way before the framework refactor and are kept
-> as-is here so the routes are not silently dropped, but they should either get
-> `authentik@consulcatalog` on their routers (once a matching Authentik provider
-> exists) or be taken off the tunnel entirely and reached over NetBird.
+> **The Nomad UI is unauthenticated.** Anyone who reaches `nomad.` gets a full
+> admin interface and can submit jobs. It should either get
+> `authentik@consulcatalog` on its router, as `consul.` has, or be taken off the
+> tunnel entirely and reached over NetBird.
 
 ## Routing to a host this stack does not create
 
