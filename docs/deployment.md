@@ -2,7 +2,7 @@
 
 Pushes to `main` run `.github/workflows/deploy.yml`. Lint must pass before the
 hosted runner joins Netbird and runs Pulumi with refresh enabled. Preview uses
-the same full-stack scope and artifact preparation as deployment.
+the same full-stack scope as deployment.
 
 ## Backup server
 
@@ -26,15 +26,8 @@ deployment does not prove that scheduled backups have completed successfully.
   application release. The calls-only route remains registered. The voice
   snapshot is copied as an asset, not compiled as infrastructure: its Amp plugin
   targets the phone's installed SDK, so it is excluded from infrastructure tsc.
-- `lxcs/artifacts/fetch-bundle.sh` retrieves the pinned, immutable artifacts
-  binary from LXC 216 using its enrolled SSH key and verifies SHA-256. It does
-  not follow `current` or execute the binary. Run it before a local preview as
-  CI does; Pulumi CLI authentication must already be available. The LXC must be
-  reachable. An offline artifacts host fails preparation rather than silently
-  removing its resources. Keep a separate backup of the binary for disaster
-  recovery; this download is not a backup strategy.
-- Artifacts and Consul's placement on Tower are declared in main so an ordinary
-  update preserves them rather than undoing targeted deployments made from other
+- Consul's placement on Tower is declared in main so an ordinary
+  update preserves it rather than undoing targeted deployments made from other
   worktrees.
 
 Service secrets are read from Infisical. The reconciliation removed encrypted

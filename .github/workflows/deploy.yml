@@ -95,11 +95,6 @@ jobs:
         with:
           pulumi-version: 3.273.0
 
-      - name: Fetch pinned artifacts binary
-        run: bash lxcs/artifacts/fetch-bundle.sh
-        env:
-          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
-
       - name: Build and load pinned Bambu API image
         if: inputs.bambu_api_only
         run: bash nomad/bambu-api/load-image.sh

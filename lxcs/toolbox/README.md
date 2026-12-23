@@ -47,7 +47,6 @@ Apply only this module, with an explicit `--target` for each resource.
 
 ```sh
 export HOSTED=true
-bash lxcs/artifacts/fetch-bundle.sh
 pulumi preview --stack homelab --json | jq -r '.steps[].urn' | grep toolbox
 pulumi preview --stack homelab --target '<urn>' ...
 ```
