@@ -88,11 +88,6 @@ jobs:
       - name: Install Pulumi CLI
         uses: pulumi/actions@v6
 
-      - name: Fetch pinned artifacts binary
-        run: bash lxcs/artifacts/fetch-bundle.sh
-        env:
-          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
-
       - uses: pulumi/actions@v6
         with:
           command: preview
