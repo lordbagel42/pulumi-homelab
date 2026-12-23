@@ -3,7 +3,7 @@
 import { Sandbox } from 'e2b'
 
 const {
-	ORB_OPERATION, ORB_ID, ORB_TOKEN, AMP_URL, E2B_TEMPLATE,
+	ORB_OPERATION, ORB_ID, ORB_TOKEN, AMP_URL, E2B_TEMPLATE, ORB_TYPE,
 } = process.env
 const metadata = { orbId: ORB_ID }
 const [existing] = await Sandbox.list({
@@ -11,11 +11,23 @@ const [existing] = await Sandbox.list({
 }).nextItems()
 
 if (ORB_OPERATION === 'spawn') {
+	const templates = new Map([
+		['small', 'amp-orbs-small'],
+		['default', E2B_TEMPLATE || 'amp-orbs'],
+		['large', 'amp-orbs-large'],
+	])
+	const type = ORB_TYPE || 'default'
+	// A thread keeps its machine, including legacy orbs without a type.
+	// Validate only new creates: never resize or replace an existing disk.
+	if (!existing && !templates.has(type)) {
+		throw new Error(`Unsupported E2B orb type: ${type}`)
+	}
 	const timeoutMs = 60 * 60 * 1000
 	const sandbox = existing
 		? await Sandbox.connect(existing.sandboxId, { timeoutMs })
-		: await Sandbox.create(E2B_TEMPLATE, {
-			metadata, timeoutMs, lifecycle: { onTimeout: 'pause' },
+		: await Sandbox.create(templates.get(type), {
+			metadata: { ...metadata, orbType: type },
+			timeoutMs, lifecycle: { onTimeout: 'pause' },
 		})
 	const envs = { ORB_TOKEN }
 	if (AMP_URL) envs.AMP_URL = AMP_URL

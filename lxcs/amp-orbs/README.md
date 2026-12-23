@@ -3,16 +3,46 @@
 Outbound-only controller in **unprivileged LXC 218 on Optiplex**, at
 `192.168.0.218/16`: one CPU (one-core quota), 768 MiB RAM, 256 MiB swap,
 4 GiB disk. Optiplex is `192.168.0.10`; homelab-amp runs on Tower, not Optiplex.
-No Cloudflare, DNS, reverse proxy, inbound provider port, Docker daemon, or
-personal Amp login is needed. E2B runs the actual orbs (4 CPUs / 8 GiB each).
+No Cloudflare, public DNS, reverse proxy, inbound provider port, Docker daemon, or
+personal Amp login is needed. E2B runs the actual orbs; the default is 4 CPUs /
+8 GiB. The controller uses the LAN resolver `192.168.0.1` explicitly: inheriting
+Optiplex's host-only NetBird resolver prevents this guest from resolving Amp/E2B.
 
-`dispatch.mjs` is the official [Amp E2B dispatcher](https://ampcode.com/docs/orbs/self-hosted).
+`dispatch.mjs` adapts the official [Amp E2B dispatcher](https://ampcode.com/docs/orbs/self-hosted)
+with named sizes.
 It discovers running and paused sandboxes by `orbId` metadata, resumes the same
 sandbox, and pauses rather than deletes on the one-hour timeout. E2B preserves
 disk and memory. As in the official example, project snapshots (`ORB_SNAPSHOT_ID`)
 are not implemented: new threads run their project setup instead of cloning a
 prepared project snapshot. The E2B template is fixed; `ORB_IMAGE` is not dynamically
 built per request. Rebuild the template deliberately to update the orb image.
+
+## Orb types
+
+| Amp type | E2B template | vCPU | RAM |
+| --- | --- | ---: | ---: |
+| `small` | `amp-orbs-small` | 2 | 4 GiB |
+| `default` | `E2B_TEMPLATE` (normally `amp-orbs`) | 4 | 8 GiB |
+| `large` | `amp-orbs-large` | 8 | 8 GiB |
+
+The account currently rejects templates above **8192 MiB RAM**. `large` offers
+more CPU, not more RAM; an 8-CPU/16-GiB build was rejected, not advertised.
+Build the two size templates from the existing base with `node build-sizes.mjs`
+in `/opt/amp-orbs`, with the E2B environment securely loaded. This is a deliberate
+billable build operation, not something to run on each spawn or provision.
+The script never rebuilds the legacy base alias. Rebuild derived templates after
+deliberately updating that base. E2B fixes CPU/RAM in the template, not at spawn.
+
+In both workspace and personal provider settings, **preserve all existing types**,
+add these names and descriptions, and select `default` as the default for new
+threads. Do not remove a type used by an existing thread or change the workspace's
+default provider. The controller deployment alone does not configure this picker.
+
+Unset `ORB_TYPE` uses the original configured template. Existing sandboxes are
+always resumed by `orbId`, even with an unknown/retired type; their template,
+size, disk and memory are never replaced. An unknown type for a new orb fails
+before creation instead of silently providing a different size. Pause/delete
+do not need a type. New sandbox metadata records its selected `orbType`.
 
 ## Credentials
 
@@ -134,28 +164,22 @@ recovery and reconnection without stopping the E2B orb. Runtime credential files
 remained root-only; neither current credential appeared in the inspected
 service journal or Amp CLI logs.
 
-## Source/state reconciliation
+Updated on 2026-11-02 with a scoped Pulumi deployment (update 344): only LXC 218's
+resolver and the provisioner changed. The current Amp CLI understands `ORB_TYPE`;
+the provider reconnected and completed a real Amp pause job afterward. A final
+targeted preview reported no changes. Dispatcher hashes match local source.
 
-The original deployment and activation were performed in
-[this Amp thread](https://ampcode.com/threads/T-01a1600d-1512-75f8-913f-4ce43d5fece4).
-It left this module untracked and its stack settings uncommitted in the shared
-`/home/amp/workspaces/pulumi-homelab` checkout. Consequently published main did
-not own the resources already present in Pulumi state, and previews from main
-proposed protected deletion. Protection prevented deletion; this is not proof
-that the running provider was broken.
+Live tests ran the deployed dispatcher **as `amp-orbs`** against disposable E2B
+sandboxes for unset/legacy, `small`, `default`, and `large`. E2B resource reports
+and guest CPU/memory readings confirmed the table; repeated spawn, pause,
+resume (including an unknown legacy type), and delete preserved sandbox IDs,
+marker files and running processes. Unknown new types were rejected. All test
+sandboxes were deleted and absence confirmed after E2B's list index converged.
+Runtime credentials remained root-only and absent from inspected logs.
 
-On November 2, the nine service files and enable/verified-host-key settings
-were copied into the isolated Sure reconciliation branch with user approval.
-The shared checkout and all its unrelated work were left untouched. Existing
-Infisical logging protections are already present in main. The recovered source
-initially produced an unchanged scoped preview, and live LXC 218 was running
-with its service active and enabled. Formatting and an explicit `check=False`
-on the existing Node-version probe are the only changes to the recovered code.
-These change the provisioner's payload, so a later preview may propose an
-in-place provisioning update; do not apply it just to publish the source.
-
-A combined read-only whole-stack preview no longer proposes protected deletions,
-but still proposes unrelated updates. No whole-stack update or merge is safe
-until those differences are reviewed separately. Keep Sure and this owning
-module together in the landing candidate; do not land an incomplete source tree
-and allow merge-triggered deployment to run between reconciliation commits.
+**Remaining activation/verification limitation:** Amp's provider-settings tools
+are not exposed in this session, and the connected Executor requires login.
+Neither workspace nor personal type settings could be inspected or updated.
+The new names must be added to the picker before users can select them. Tests
+deliberately used a non-authenticating bootstrap token, not a new Amp thread;
+authenticated size selection/bootstrap through the picker remains unverified.
