@@ -48,7 +48,7 @@ table inet toolbox {{
 		type filter hook input priority filter; policy accept;
 		iif lo accept
 		iifname "veth0" ip saddr {payload["traefik"]} accept
-		iifname "veth0" tcp dport 3001-3008 drop
+		iifname "veth0" tcp dport {{ 80, 443, 3001-3008 }} drop
 	}}
 }}
 """,
@@ -80,3 +80,25 @@ table inet toolbox {{
         "[Journal]\nStorage=persistent\nSystemMaxUse=512M\nMaxRetentionSec=30day\n",
     ):
         run("systemctl", "restart", "systemd-journald")
+
+    # ServerOS installs Caddy with the first app that has a domain, and keeps the
+    # sites in serveros.d. Trust Traefik, so that apps see https and the visitor's
+    # address, and answer 404 for a name that no app has.
+    caddyfile = Path("/etc/caddy/Caddyfile")
+    if caddyfile.exists() and write(
+        caddyfile,
+        f"""{{
+	servers {{
+		trusted_proxies static {payload["traefik"]}/32
+	}}
+}}
+
+import /etc/caddy/serveros.d/*.caddy
+
+http:// {{
+	respond "Not found" 404
+}}
+""",
+    ):
+        run("caddy", "validate", "--config", str(caddyfile))
+        run("systemctl", "reload", "caddy")

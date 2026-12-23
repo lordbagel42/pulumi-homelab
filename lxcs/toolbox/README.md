@@ -21,8 +21,17 @@ Proxmox backup covers the container.
 
 ## Deploy or change an app
 
-Deploy, roll back and read logs in ServerOS. Deploy without a domain or a free
-address: with one, ServerOS installs Caddy, and Traefik already does the routing.
+Deploy, roll back and read logs in ServerOS.
+
+A new app needs no change here. Give it a domain such as `name.raygen.dev` in
+ServerOS and turn off **Serve over HTTPS**, because Cloudflare does HTTPS. DNS
+sends `*.raygen.dev` to the homelab, and a Traefik route with the lowest priority
+sends every name without a route of its own to ServerOS's Caddy on port 80.
+ServerOS warns that the domain is behind Cloudflare's proxy; ignore that. **The
+app is then public**, so it needs its own login if it isn't meant to be.
+
+The apps in the table keep their own routes in `index.ts` and have no domain in
+ServerOS.
 
 Secrets are in Infisical (`prod`, `/toolbox`), under the names each
 `compose.yaml` uses. After you change one there, change it in the app's ServerOS
@@ -52,3 +61,6 @@ With `toolbox:sshHostKey` unset, target the component, the container and
 `pct exec 224 -- cat /etc/ssh/ssh_host_ed25519_key.pub` on optiplex, set it, then
 target the rest. Connect the machine to ServerOS, deploy the apps and restore
 their volumes.
+
+ServerOS installs Caddy with the first app that has a domain. Replace
+`toolbox-provision` after that, so that it configures Caddy.

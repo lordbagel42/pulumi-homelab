@@ -120,4 +120,21 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
         // Wait for the Access gate, which the DNS record depends on.
         }, { provider, dependsOn: [node, dns] });
     }
+
+    // Every other raygen.dev name goes to the web server that ServerOS runs here,
+    // so a domain added in ServerOS needs no route of its own. DNS already sends
+    // *.raygen.dev to this tunnel. The lowest priority lets every other route win.
+    new consul.Service("serveros-domains-service", {
+        name: "serveros-domains",
+        node: node.name,
+        address,
+        port: 80,
+        tags: [
+            "traefik.enable=true",
+            "traefik.http.routers.serveros-domains.rule=HostRegexp(`^[a-z0-9-]+\\.raygen\\.dev$`)",
+            "traefik.http.routers.serveros-domains.entrypoints=web",
+            "traefik.http.routers.serveros-domains.priority=1",
+            "traefik.http.services.serveros-domains.loadbalancer.server.port=80",
+        ],
+    }, { provider, dependsOn: [node] });
 }
