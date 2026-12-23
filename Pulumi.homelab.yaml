@@ -34,7 +34,6 @@ config:
   toolbox:ownerEmail: raygenrrupe@gmail.com
   toolbox:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEBLFCwZ6ll++6tqwZ8+7oE7D/GJLs6OS+KveLP+y3Jk root@toolbox
   sure:enabled: "true"
-  sure:ownerEmail: raygenrrupe@gmail.com
   sure:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN9z3IK/d7aty4f9Gdn1jtTvszpvn0OTrID/Hs+oumKF root@sure
   sure:aiEnabled: "true"
   sure:jevEnabled: "true"

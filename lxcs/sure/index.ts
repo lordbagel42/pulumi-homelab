@@ -22,8 +22,6 @@ export function register(ctx: ServiceContext): void {
         zone: "raygen.dev",
         provider: ctx.cloudflareProvider,
         tunnelToken: ctx.cloudflaredTunnelToken,
-        // Protect first-admin onboarding and financial data at the edge.
-        accessEmails: [config.require("ownerEmail")],
     });
     const secrets = { ...ctx.infisicalConfig, secretPath: "/sure" };
     const machine = new ProxmoxMachine(

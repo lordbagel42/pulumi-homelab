@@ -3,8 +3,8 @@
 `https://sure.raygen.dev` routes through the existing Cloudflare Tunnel and
 Traefik to LXC 219 (`192.168.0.219`, Optiplex). The container has 2 CPU cores,
 a 2-core quota, 2 GiB RAM, 512 MiB swap and a 24 GiB disk on `hdd`, avoiding
-the nearly-full `local-lvm` pool. Cloudflare Access allows only `sure:ownerEmail`.
-The LAN backend remains reachable directly; Access is an internet-edge gate.
+the nearly-full `local-lvm` pool. There is no
+Cloudflare Access gate: Sure's own login protects it, with registration closed.
 
 Docker Compose runs Sure 0.7.6 web and Sidekiq processes, PostgreSQL 16 and
 Redis 7. Database, uploads and Redis data use persistent named volumes. No
@@ -49,9 +49,9 @@ Club AI and the upstream provider.
 
 ## First use and verification
 
-Sign in through Cloudflare Access, then create the first Sure account. Sure
-assigns its first account super-admin. Close further signups in Self-Hosting
-settings after onboarding if desired. No initial account or financial data is
+Create the first Sure account before anyone else can reach the site. Sure
+assigns its first account super-admin. Then close registration in Self-Hosting
+settings: it is stored in Sure, so a fresh instance needs it set again. No initial account or financial data is
 seeded by infrastructure provisioning.
 
 Verify `/up`, PostgreSQL readiness, Redis PING, Sidekiq process heartbeats and
@@ -123,7 +123,7 @@ runtime, persistent PostgreSQL and Redis, a long-running Sidekiq process and
 upload storage. Workers' web/JavaScript runtime cannot run this Docker Compose
 stack unchanged. Cloudflare Containers with external persistent services would
 be a different architecture, not a simple Worker host; no such port is built.
-Cloudflare Tunnel/Access is suitable as the edge in front of this LXC.
+Cloudflare Tunnel is suitable as the edge in front of this LXC.
 
 Sources: [Sure Docker hosting](https://docs.sure.am/self-hosting),
 [Sure AI configuration](https://docs.sure.am/llm-support),
