@@ -22,7 +22,8 @@ job "lookout" {
       driver = "docker"
 
       config {
-        image = "postgres:16-alpine"
+        image   = "postgres:16-alpine"
+        volumes = ["/etc/ssl/certs:/etc/ssl/certs:ro"]
       }
 
       env {
@@ -50,9 +51,13 @@ job "lookout" {
         image      = "ghcr.io/lordbagel42/lookout-server:latest"
         force_pull = true
         ports      = ["http"]
+        volumes    = ["/etc/ssl/certs:/etc/ssl/certs:ro"]
       }
 
       env {
+        NODE_OPTIONS         = "--use-openssl-ca"
+        SSL_CERT_FILE        = "/etc/ssl/certs/ca-certificates.crt"
+        SSL_CERT_DIR         = "/etc/ssl/certs"
         DATABASE_URL         = "postgresql://lookout:__PG_PASSWORD__@127.0.0.1:5432/lookout"
         PORT                 = "3000"
         # Without this the server binds 127.0.0.1 inside the container, so the
@@ -105,9 +110,13 @@ job "lookout" {
       config {
         image      = "ghcr.io/lordbagel42/lookout-worker:latest"
         force_pull = true
+        volumes    = ["/etc/ssl/certs:/etc/ssl/certs:ro"]
       }
 
       env {
+        NODE_OPTIONS         = "--use-openssl-ca"
+        SSL_CERT_FILE        = "/etc/ssl/certs/ca-certificates.crt"
+        SSL_CERT_DIR         = "/etc/ssl/certs"
         DATABASE_URL         = "postgresql://lookout:__PG_PASSWORD__@127.0.0.1:5432/lookout"
         R2_ACCOUNT_ID        = "__R2_ACCOUNT_ID__"
         R2_ACCESS_KEY_ID     = "__R2_ACCESS_KEY_ID__"

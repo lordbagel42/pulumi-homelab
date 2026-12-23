@@ -34,8 +34,9 @@ job "hello-world" {
       driver = "docker"
 
       config {
-        image = "nginx:alpine"
-        ports = ["http"]
+        image   = "nginx:alpine"
+        ports   = ["http"]
+        volumes = ["/etc/ssl/certs:/etc/ssl/certs:ro"]
       }
 
       resources {
