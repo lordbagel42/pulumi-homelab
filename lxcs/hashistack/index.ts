@@ -51,7 +51,7 @@ export function register(ctx: ServiceContext) {
         vmId: CONSUL_VMID,
         ip: CONSUL_IP_CONST,
         cpu: 1,
-        memory: 256,
+        memory: 512,
         disk: 4,
         tags: ["hashistack", "system"],
         sshKeys: [ctx.sshKey],
