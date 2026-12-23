@@ -8,6 +8,11 @@ export interface InfisicalConfig {
     environment: string;
     secretPath: string;
     host?: string;
+    /**
+     * Pulumi keeps the value it first read. After you change a secret in
+     * Infisical, set this to the date of the change to read it again.
+     */
+    rotated?: string;
 }
 
 export function managedSecret(
@@ -197,6 +202,7 @@ printf '%s' "$VALUE"
                 _CLIENT_SECRET: config.clientSecret,
                 _PROJECT_ID: config.projectId,
             },
+            triggers: config.rotated ? [config.rotated] : undefined,
         },
         { additionalSecretOutputs: ["stdout", "stderr"] },
     );
