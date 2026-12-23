@@ -12,7 +12,7 @@ export const dependencies = ["nomad-setup", "traefik-setup", "nomad-client-setup
 
 export function register(ctx: ServiceContext): void {
     // ── Secrets (all from Infisical /lookout) ──────────────────────────────────
-    const lookoutCfg = { ...ctx.infisicalConfig, secretPath: "/homelab/lookout" };
+    const lookoutCfg = { ...ctx.infisicalConfig, secretPath: "/homelab/lookout", rotated: "2026-12-23" };
     const pgPassword    = managedSecret("LOOKOUT_PG_PASSWORD",    lookoutCfg);
     const adminPassword = managedSecret("LOOKOUT_ADMIN_PASSWORD", lookoutCfg);
     const r2AccountId   = readSecret("R2_ACCOUNT_ID",             lookoutCfg);
