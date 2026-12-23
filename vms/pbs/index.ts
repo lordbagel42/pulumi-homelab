@@ -127,7 +127,7 @@ export function createPbs({
 		},
 
 		memory: {
-			dedicated: 4096,
+			dedicated: 2048,
 		},
 
 		disks: [
