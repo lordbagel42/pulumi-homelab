@@ -1,9 +1,11 @@
+import * as fs from "fs";
 import * as path from "path";
 import * as pulumi from "@pulumi/pulumi";
 import * as proxmox from "@muhlba91/pulumi-proxmoxve";
 import * as command from "@pulumi/command";
 import { ip, GATEWAY } from "../../framework";
 import type { ServiceContext } from "../../framework";
+import { readSecret } from "../../infisical";
 
 // ── ServiceModule contract ─────────────────────────────────────────────────────
 export const name = "pbs";
@@ -61,12 +63,18 @@ runcmd:
         proxmoxEndpoint: pulumi.output(ctx.proxmoxEndpoint),
         proxmoxUsername: pulumi.output(ctx.proxmoxUsername),
         proxmoxPassword: pulumi.output(ctx.proxmoxPassword),
+        // Posts to the Amp thread that looks after the homelab.
+        alertUrl: readSecret("PROXMOX_ALERT_WEBHOOK_URL", { ...ctx.infisicalConfig, secretPath: "/proxmox-alerts" }),
     });
 }
 
 const PBS_VMID = 100;
 const PBS_IP = ip(PBS_VMID);
 const PBS_STORAGE_ID = "pbs";
+
+// Proxmox fills in this template. It leaves out the message, because a backup
+// message holds the whole log and the receiver drops large requests.
+const ALERT_BODY = `{"type":"{{ fields.type }}","severity":"{{ severity }}","title":"{{ escape title }}","fields":{{ json fields }} }`;
 
 export interface PbsArgs {
 	provider: proxmox.Provider;
@@ -78,6 +86,7 @@ export interface PbsArgs {
 	proxmoxEndpoint: pulumi.Output<string>;
 	proxmoxUsername: pulumi.Output<string>;
 	proxmoxPassword: pulumi.Output<string>;
+	alertUrl: pulumi.Output<string>;
 }
 
 // Helper that builds an authenticated curl prefix outputting ticket/CSRF
@@ -105,6 +114,7 @@ export function createPbs({
 	proxmoxEndpoint,
 	proxmoxUsername,
 	proxmoxPassword,
+	alertUrl,
 }: PbsArgs): void {
 	const pbsScriptPath = path.join(__dirname, "pbs-setup.sh");
 
@@ -221,6 +231,26 @@ exit 1
 		},
 	}, { dependsOn: [pbsSetup] });
 
+	const maintenanceScript = fs.readFileSync(path.join(__dirname, "pbs-maintenance.sh"), "utf-8");
+	new command.local.Command("pbs-maintenance", {
+		interpreter: ["/bin/bash", "-c"],
+		create: `
+set -euo pipefail
+key=$(mktemp)
+trap 'rm -f "$key"' EXIT
+chmod 600 "$key"
+printf '%s\n' "$_SSH_KEY" > "$key"
+{ printf 'ALERT_URL=%q\nALERT_BODY=%q\n' "$_ALERT_URL" "$_ALERT_BODY"; printf '%s\n' "$_SCRIPT"; } |
+  ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@${PBS_IP} bash -s
+		`.trim(),
+		environment: {
+			_SSH_KEY: sshPrivateKey,
+			_SCRIPT: maintenanceScript,
+			_ALERT_URL: alertUrl,
+			_ALERT_BODY: ALERT_BODY,
+		},
+	}, { dependsOn: [pbsSetup] });
+
 	// proxmoxve:storage:Pbs and proxmoxve:backup:Job both panic in v8.1.0 due to
 	// a nil int assertion in resourceComputeIDOverride. Use the Proxmox REST API directly.
 	const commonEnv = {
@@ -261,6 +291,8 @@ curl -sf -k -X DELETE "$ENDPOINT/api2/json/storage/${PBS_STORAGE_ID}" \\
 		},
 	}, { dependsOn: [pbsFingerprint] });
 
+	// PBS prunes on its own schedule (pbs-maintenance.sh). Pruning at the end of
+	// each backup timed out on the slow disk and marked good backups as failed.
 	new command.local.Command("pbs-backup-job", {
 		interpreter: ["/bin/bash", "-c"],
 		create: pulumi.interpolate`
@@ -268,18 +300,22 @@ ${pveApiScript("$_PVE_ENDPOINT")}
 STATUS=$(curl -s -o /dev/null -w "%{http_code}" -k \\
     -H "Cookie: PVEAuthCookie=$TICKET" \\
     "$ENDPOINT/api2/json/cluster/backup/nightly-backup")
-if [ "$STATUS" = "200" ]; then exit 0; fi
-curl -sf -k -X POST "$ENDPOINT/api2/json/cluster/backup" \\
+if [ "$STATUS" = "200" ]; then
+  REQUEST=(-X PUT "$ENDPOINT/api2/json/cluster/backup/nightly-backup")
+else
+  REQUEST=(-X POST "$ENDPOINT/api2/json/cluster/backup" --data-urlencode "id=nightly-backup")
+fi
+curl -sf -k "\${REQUEST[@]}" \\
     -H "CSRFPreventionToken: $CSRF" \\
     -H "Cookie: PVEAuthCookie=$TICKET" \\
-    --data-urlencode "id=nightly-backup" \\
     --data-urlencode "storage=${PBS_STORAGE_ID}" \\
     --data-urlencode "schedule=*-*-* 02:00" \\
     --data-urlencode "all=1" \\
     --data-urlencode "exclude=100" \\
     --data-urlencode "mode=snapshot" \\
     --data-urlencode "compress=zstd" \\
-    --data-urlencode "prune-backups=keep-daily=7,keep-weekly=4,keep-monthly=3" > /dev/null
+    --data-urlencode "notification-mode=notification-system" \\
+    --data-urlencode "prune-backups=keep-all=1" > /dev/null
 		`.apply(s => s.trim()),
 		delete: pulumi.interpolate`
 ${pveApiScript("$_PVE_ENDPOINT")}
@@ -292,4 +328,41 @@ curl -sf -k -X DELETE "$ENDPOINT/api2/json/cluster/backup/nightly-backup" \\
 			_PVE_ENDPOINT: proxmoxEndpoint,
 		},
 	}, { dependsOn: [storageRegister] });
+
+	// Mail from the hosts never arrives, so failures go to a webhook instead.
+	// This covers failed backups, fencing, replication and mail for root.
+	new command.local.Command("proxmox-failure-alerts", {
+		interpreter: ["/bin/bash", "-c"],
+		create: `
+${pveApiScript("$_PVE_ENDPOINT")}
+API="$ENDPOINT/api2/json/cluster/notifications"
+b64() { printf '%s' "$1" | base64 -w0; }
+upsert() {
+  local path=$1 name=$2; shift 2
+  local request=(-X POST "$API/$path" --data-urlencode "name=$name")
+  if curl -sf -k -o /dev/null -H "Cookie: PVEAuthCookie=$TICKET" "$API/$path/$name"; then
+    request=(-X PUT "$API/$path/$name")
+  fi
+  curl -sSf -k "\${request[@]}" \\
+    -H "CSRFPreventionToken: $CSRF" -H "Cookie: PVEAuthCookie=$TICKET" "$@" > /dev/null
+}
+ORIGIN=$(printf '%s' "$_ALERT_URL" | cut -d/ -f1-3)
+upsert endpoints/webhook homelab-thread \\
+  --data-urlencode "method=post" \\
+  --data-urlencode "url=$ORIGIN/{{ secrets.path }}" \\
+  --data-urlencode "header=name=Content-Type,value=$(b64 application/json)" \\
+  --data-urlencode "body=$(b64 "$_ALERT_BODY")" \\
+  --data-urlencode "secret=name=path,value=$(b64 "\${_ALERT_URL#"$ORIGIN/"}")"
+upsert matchers homelab-failures \\
+  --data-urlencode "target=homelab-thread" \\
+  --data-urlencode "match-severity=warning,error,unknown"
+upsert matchers default-matcher --data-urlencode "disable=1"
+		`.trim(),
+		environment: {
+			...commonEnv,
+			_PVE_ENDPOINT: proxmoxEndpoint,
+			_ALERT_URL: alertUrl,
+			_ALERT_BODY: ALERT_BODY,
+		},
+	});
 }
