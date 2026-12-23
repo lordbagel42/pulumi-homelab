@@ -51,7 +51,7 @@ export function register(ctx: ServiceContext) {
         vmId: CONSUL_VMID,
         ip: CONSUL_IP_CONST,
         cpu: 1,
-        memory: 256,
+        memory: 512,
         disk: 4,
         tags: ["hashistack", "system"],
         sshKeys: [ctx.sshKey],
@@ -250,16 +250,13 @@ $SSH "$HOST" "systemctl enable --now cloudflared && systemctl restart cloudflare
     // deleted, because every deploy since then failed before the delete phase.
     // Re-declared here so they are adopted rather than torn down — they are two
     // live external routes.
-    //
-    // NOTE: both are unauthenticated admin UIs. They carry no `protected` flag
-    // today, matching how they were registered before; see the note in
-    // docs/external-routing.md.
     registerUiRoute(consulProvider, consulProvision, {
         service: "consul-ui",
         node: "consul-ui-svc",
         address: CONSUL_IP_CONST,
         port: 8500,
         domain: "consul.bagelindustries.com",
+        protected: true,
     });
 
     registerUiRoute(consulProvider, consulProvision, {
@@ -268,6 +265,7 @@ $SSH "$HOST" "systemctl enable --now cloudflared && systemctl restart cloudflare
         address: NOMAD_IP,
         port: 4646,
         domain: "nomad.bagelindustries.com",
+        protected: true,
     });
 
     // Smoke test for the new client: if `hellonomad.raygen.dev` answers, then
@@ -283,6 +281,8 @@ interface UiRoute {
     address: string;
     port: number;
     domain: string;
+    /** Require an Authentik login. */
+    protected?: boolean;
 }
 
 function registerUiRoute(provider: consul.Provider, dependsOn: pulumi.Resource, r: UiRoute): void {
@@ -301,6 +301,7 @@ function registerUiRoute(provider: consul.Provider, dependsOn: pulumi.Resource, 
             `traefik.http.routers.${r.service}.rule=Host(\`${r.domain}\`)`,
             `traefik.http.routers.${r.service}.entrypoints=web`,
             `traefik.http.services.${r.service}.loadbalancer.server.port=${r.port}`,
+            ...(r.protected ? [`traefik.http.routers.${r.service}.middlewares=authentik@consulcatalog`] : []),
         ],
     }, { provider, dependsOn: [node] });
 }

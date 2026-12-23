@@ -19,13 +19,6 @@ deployment does not prove that scheduled backups have completed successfully.
   `/opt/nomad/volumes/ai_proxy_data`, credentials at `/etc/ai-proxy`, host-volume
   configuration, and Infisical `/ai-proxy` secrets are retained for recovery.
   No old Worker or database copy should be reactivated automatically.
-- June's container and ingress remain managed here (LXC 215, 4 GiB RAM, 96 GiB
-  disk; Slack uses the deployment responder on port 3083). Its application
-  controller owns releases, runtime credentials and systemd. The obsolete
-  `june-stage`, `june-source` and `june-provision` resources are intentionally
-  removed. They had no delete actions; the command provider removes only their
-  bookkeeping, leaving runtime files and processes untouched. Never reintroduce
-  the old bootstrap resources from an older branch.
 - Phone snapshots are the running releases recovered during reconciliation:
   platform `b9e6c5ddcf2076fcf7674c71be21d5ecd9158b46f9ecd0f6b99100264855c93e`
   and voice `16efef8514ae9fe2684cacac2a9810d666df04862823dd14e00da0ade9899adf`.
@@ -40,18 +33,11 @@ deployment does not prove that scheduled backups have completed successfully.
   reachable. An offline artifacts host fails preparation rather than silently
   removing its resources. Keep a separate backup of the binary for disaster
   recovery; this download is not a backup strategy.
-- CPA Manager, artifacts, Codex API and Consul's placement on Tower are declared
-  in main so an ordinary update preserves them rather than undoing targeted
-  deployments made from other worktrees.
-  CPA's `codex.mrow.tech` also requires the dashboard-managed Optiplex tunnel
-  `a94c53ea-06e2-47ec-bfba-77bb0a5db5a6` to have an exact-host ingress entry
-  pointing to `http://192.168.0.203` before the `http_status:404` fallback.
-  DNS alone is insufficient: the existing wildcard ingress rules cover only
-  `raygen.dev` and `bagelindustries.com`. Preserve those rules when editing the
-  tunnel; its ingress configuration is not currently managed by this stack.
+- Artifacts and Consul's placement on Tower are declared in main so an ordinary
+  update preserves them rather than undoing targeted deployments made from other
+  worktrees.
 
-Service secrets are read from Infisical. The reconciliation migrated June's
-existing credentials into `/june` without rotating them and removed encrypted
+Service secrets are read from Infisical. The reconciliation removed encrypted
 service values from the current stack YAML. Bootstrap configuration still comes
 from the Infisical-backed `default/homelab` ESC environment.
 

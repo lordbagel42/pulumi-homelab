@@ -13,8 +13,9 @@ job "demo" {
       driver = "docker"
 
       config {
-        image = "traefik/whoami"
-        ports = ["http"]
+        image   = "traefik/whoami"
+        ports   = ["http"]
+        volumes = ["/etc/ssl/certs:/etc/ssl/certs:ro"]
       }
 
       service {

@@ -10,9 +10,7 @@ config:
   bambu-api:enabled: "true"
   bambu-api:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICKu8R0MF7Ord31qJPrzygHfwRf1frLzUgOzdTe62BUC root@localhost
   bambu-api:image: bambu-api:791e47dbf6946b00773c7627de4d8bdf08fa418c
-  chatgpt-bridge:enabled: "true"
   huddle-phone:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ6yM7aIrkYryZr3CbcrzwWZf9blGwwr2+sWuOKDEMS/ root@localhost
-  chatgpt-bridge:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPuU5lQjHmJzJqWTYEFy2hUKUctFIBCCzFQpM8m66MVa root@chatgpt-bridge
   phone-voice:enabled: "true"
   phone-voice:tunnelPublicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPb6k783xdf/OK/lYzwRENGKkcBHdu/aTn/rhLkX1gE codex-phone-control-tunnel
   phone-voice:dhcpEnabled: "false"
@@ -25,11 +23,18 @@ config:
   artifacts:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHxA/oB0pxhL7/OmsnNjfPuuWbeorj8+doMOmbJ1IxNK
   artifacts:ownerEmail: raygenrrupe@gmail.com
   artifacts:bundlePath: .amp/in/artifacts-bundle
-  cpa-manager:enabled: "true"
-  cpa-manager:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMXMWVCbviPoxb+mDrVsjYYYnDzTZxkOskoBuUHiu4HW root@cpa-manager
-  codex-api:enabled: "true"
-  codex-api:publish: "true"
-  june:enabled: "true"
   llama-cpp:enabled: "true"
   llama-cpp:towerHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGy+YHaYIVx5WILXGLEi+KB3NgHWRLNpPmta1p+E+zln root@tower
   llama-cpp:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPVgUK7o3052fVZFkn9Nfpk/oIkOt6n7GaziKFiRNiRL root@llama-cpp
+  toolbox:enabled: "true"
+  toolbox:ownerEmail: raygenrrupe@gmail.com
+  toolbox:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEBLFCwZ6ll++6tqwZ8+7oE7D/GJLs6OS+KveLP+y3Jk root@toolbox
+  sure:enabled: "true"
+  sure:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN9z3IK/d7aty4f9Gdn1jtTvszpvn0OTrID/Hs+oumKF root@sure
+  sure:aiEnabled: "true"
+  sure:jevEnabled: "true"
+  amp-orbs:enabled: "true"
+  amp-orbs:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDGaGlgrp9i5hwOx3WvbgSzv/gHXcQtappIekbacxP+y
+  iphone-wda:enabled: "true"
+  wire-pod:enabled: "true"
+  wire-pod:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBaJNa42vv1h22IO+PHlL6I75c0o8A7fO0K/N3rr+pIK root@wire-pod
