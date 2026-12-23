@@ -12,10 +12,7 @@ in Docker from GitHub, as the machine
 | `vercel-feedback` | `feedback/compose.yaml` in b | https://vercel-feedback.raygen.dev (Amp sign-in, tokens) | `serveros-vercel-feedback_data` |
 | `orb-things` | `compose.yaml` in orb-things | none; the controllers dial out to Amp | `serveros-orb-things_colab`, the SSH key and sessions |
 
-Until ServerOS can read the private repository orb-things, its three controllers
-run as the systemd units `toolbox-daytona-orbs`, `toolbox-colab-orbs` and
-`toolbox-archil-orbs`. Run one controller per orb provider token: stop a unit
-before its replacement starts.
+Run one orb controller per provider token: stop any other copy first.
 
 This module makes the container, Docker, the firewall and the public routes.
 nftables lets only Traefik reach the published ports. Observe has no login of its
