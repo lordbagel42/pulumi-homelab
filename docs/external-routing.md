@@ -121,15 +121,13 @@ takes effect if the tunnel is ever switched to local management.
 | `bambuapi.raygen.dev`         | homelab | `bambu-api` job                  |
 | `hellonomad.raygen.dev`       | homelab | `hello-world` job (smoke test)   |
 | `consul.bagelindustries.com`  | homelab | Consul UI (201:8500) — Authentik-protected |
-| `nomad.bagelindustries.com`   | homelab | Nomad UI (202:4646) — **open**   |
+| `nomad.bagelindustries.com`   | homelab | Nomad UI (202:4646) — Authentik-protected |
 | `panel.bagelindustries.com`   | oracle  | `oracle-pelican` job             |
 | `homeassistant.bagelindustries.com` | homelab | Home Assistant (200:8123) — **unmanaged host** |
 | `proxmox.raygen.dev` | homelab | optiplex (HTTPS 8006) — **Cloudflare Access** |
 
-> **The Nomad UI is unauthenticated.** Anyone who reaches `nomad.` gets a full
-> admin interface and can submit jobs. It should either get
-> `authentik@consulcatalog` on its router, as `consul.` has, or be taken off the
-> tunnel entirely and reached over NetBird.
+> Consul and Nomad have no login of their own, and the Nomad UI can submit jobs.
+> Keep `authentik@consulcatalog` on both routers.
 
 ## Routing to a host this stack does not create
 

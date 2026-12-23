@@ -250,9 +250,6 @@ $SSH "$HOST" "systemctl enable --now cloudflared && systemctl restart cloudflare
     // deleted, because every deploy since then failed before the delete phase.
     // Re-declared here so they are adopted rather than torn down — they are two
     // live external routes.
-    //
-    // NOTE: the Nomad UI is an unauthenticated admin UI; see the note in
-    // docs/external-routing.md.
     registerUiRoute(consulProvider, consulProvision, {
         service: "consul-ui",
         node: "consul-ui-svc",
@@ -268,6 +265,7 @@ $SSH "$HOST" "systemctl enable --now cloudflared && systemctl restart cloudflare
         address: NOMAD_IP,
         port: 4646,
         domain: "nomad.bagelindustries.com",
+        protected: true,
     });
 
     // Smoke test for the new client: if `hellonomad.raygen.dev` answers, then
