@@ -68,6 +68,7 @@ export interface ProxmoxMachineArgs {
     tags?: string[];
     nesting?: boolean;
     privileged?: boolean;
+    protection?: boolean;
     /** LXC only: host device nodes to create in the container, such as /dev/net/tun or /dev/dri/renderD128. */
     devicePassthroughs?: proxmox.types.input.ContainerLegacyDevicePassthrough[];
     /**
@@ -139,6 +140,7 @@ export class ProxmoxMachine extends pulumi.ComponentResource {
                 features: { nesting: args.nesting || false },
                 devicePassthroughs: args.devicePassthroughs,
                 unprivileged: !args.privileged,
+                protection: args.protection,
                 tags: args.tags || [],
                 startOnBoot: true,
                 started: true,

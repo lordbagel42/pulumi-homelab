@@ -22,6 +22,8 @@ config:
   toolbox:enabled: "true"
   toolbox:ownerEmail: raygenrrupe@gmail.com
   toolbox:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEBLFCwZ6ll++6tqwZ8+7oE7D/GJLs6OS+KveLP+y3Jk root@toolbox
+  orca-slicer:enabled: "true"
+  orca-slicer:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKXIj4BCqX/wjKGsMxgdJkFnkmeiLI0R5FSrr5C/0KIG root@orca-slicer
   sure:enabled: "true"
   sure:sshHostKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN9z3IK/d7aty4f9Gdn1jtTvszpvn0OTrID/Hs+oumKF root@sure
   sure:aiEnabled: "true"
