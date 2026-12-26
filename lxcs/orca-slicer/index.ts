@@ -107,4 +107,21 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
             `traefik.http.middlewares.bambu-api-serveros-tunnel-only.ipallowlist.sourcerange=${CLOUDFLARED_IP}/32`,
         ],
     }, { provider: ctx.consulProvider, dependsOn: [node] });
+
+    new consul.Service("bambu-api-serveros-v1-service", {
+        name: "bambu-api-serveros-v1",
+        node: node.name,
+        address,
+        port: 80,
+        tags: [
+            "traefik.enable=true",
+            "traefik.http.routers.bambu-api-serveros-v1.rule=Host(`bambu.raygen.dev`) && PathPrefix(`/v1`)",
+            "traefik.http.routers.bambu-api-serveros-v1.entrypoints=web",
+            "traefik.http.routers.bambu-api-serveros-v1.priority=220",
+            "traefik.http.services.bambu-api-serveros-v1.loadbalancer.server.port=80",
+            "traefik.http.routers.bambu-api-serveros-v1.middlewares=bambu-api-serveros-v1-host@consulcatalog,bambu-api-serveros-tunnel-only@consulcatalog",
+            "traefik.http.middlewares.bambu-api-serveros-v1-host.headers.customrequestheaders.Host=bambuapi.raygen.dev",
+            `traefik.http.middlewares.bambu-api-serveros-tunnel-only.ipallowlist.sourcerange=${CLOUDFLARED_IP}/32`,
+        ],
+    }, { provider: ctx.consulProvider, dependsOn: [node] });
 }
