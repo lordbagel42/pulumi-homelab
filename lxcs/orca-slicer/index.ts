@@ -91,4 +91,20 @@ python3 -c 'import json,sys; payload=json.load(sys.stdin); namespace={"__name__"
             `traefik.http.middlewares.orca-slicer-tunnel-only.ipallowlist.sourcerange=${CLOUDFLARED_IP}/32`,
         ],
     }, { provider: ctx.consulProvider, dependsOn: [node] });
+
+    new consul.Service("bambu-api-serveros-service", {
+        name: "bambu-api-serveros",
+        node: node.name,
+        address,
+        port: 80,
+        tags: [
+            "traefik.enable=true",
+            "traefik.http.routers.bambu-api-serveros.rule=Host(`bambuapi.raygen.dev`) || Host(`bambu.raygen.dev`)",
+            "traefik.http.routers.bambu-api-serveros.entrypoints=web",
+            "traefik.http.routers.bambu-api-serveros.priority=210",
+            "traefik.http.services.bambu-api-serveros.loadbalancer.server.port=80",
+            "traefik.http.routers.bambu-api-serveros.middlewares=bambu-api-serveros-tunnel-only@consulcatalog",
+            `traefik.http.middlewares.bambu-api-serveros-tunnel-only.ipallowlist.sourcerange=${CLOUDFLARED_IP}/32`,
+        ],
+    }, { provider: ctx.consulProvider, dependsOn: [node] });
 }
